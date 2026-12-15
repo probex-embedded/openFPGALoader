@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <map>
 #include <regex>
@@ -71,6 +72,8 @@ int POFParser::parse()
 	uint8_t *ptr = (uint8_t *)_raw_data.data();
 	uint32_t pos = 0;
 
+	if (file_size < 12 || std::memcmp(ptr, "POF", 4) != 0)
+		return -1;
 	if (_verbose)
 		printf("[%08x:%08x] %s\n", 0, 3, ptr);
 	/* [0:3]: POF\0 */
@@ -112,7 +115,7 @@ int POFParser::parse()
 		}
 		uint32_t size = ARRAY2INT32((&_raw_data.data()[pos]));
 		pos += 4;
-		if ((pos >= file_size) || ((pos + size) > file_size)) {
+		if (size > file_size - pos) {
 			printError("POFParser: Bound check: can't parse section");
 			return -1;
 		}
@@ -124,15 +127,14 @@ int POFParser::parse()
 		pos += ret;
 	}
 
-	/* update pointers to memory area */
-	ptr = (uint8_t *)_bit_data.data();
-	mem_section["CFM0"].data = &ptr[mem_section["CFM0"].offset + 0x0C];
-	if (mem_section.find("CFM1") != mem_section.end())
-		mem_section["CFM1"].data = &ptr[mem_section["CFM1"].offset + 0x0C];
-	if (mem_section.find("CFM2") != mem_section.end())
-		mem_section["CFM2"].data = &ptr[mem_section["CFM2"].offset + 0x0C];
-	mem_section["UFM"].data = &ptr[mem_section["UFM"].offset + 0x0C];
-	mem_section["ICB"].data = &ptr[mem_section["ICB"].offset + 0x0C];
+	for (auto &entry : mem_section) {
+		auto &section = entry.second;
+		const uint64_t start = static_cast<uint64_t>(section.offset) + 12;
+		const uint64_t bytes = (static_cast<uint64_t>(section.len) + 7) / 8;
+		if (start + bytes > _bit_data.size())
+			return -1;
+		section.data = reinterpret_cast<uint8_t *>(_bit_data.data()) + start;
+	}
 
 	return EXIT_SUCCESS;
 }
@@ -182,12 +184,10 @@ uint32_t POFParser::parseSection(uint16_t flag, uint32_t pos, uint32_t size)
 		case 0x11:  // cfg data
 					// 12 Bytes unknown
 					// followed by UFM/CFM/DSM data
+			if (size < 12 || size > std::numeric_limits<int>::max() / 8U)
+				return -1;
 			if (_verbose) {
 				content = _raw_data.substr(pos, size);
-				if ((3 * 4) > size) {
-					printError("POFParser: can't display 0x11 area");
-					return -1;
-				}
 				uint32_t val0 = ARRAY2INT32((&content.c_str()[0]));
 				uint32_t val1 = ARRAY2INT32((&content.c_str()[4]));
 				uint32_t val2 = ARRAY2INT32((&content.c_str()[8]));
@@ -202,6 +202,8 @@ uint32_t POFParser::parseSection(uint16_t flag, uint32_t pos, uint32_t size)
 				printf("size %u %zu\n", size, _bit_data.size());
 			break;
 		case 0x13:  // contains usercode / checksum
+			if (size < 4)
+				return -1;
 			_hdr["usercode"] = std::to_string(ARRAY2INT32((&_raw_data.data()[pos+size-4])));
 			if (_verbose) {
 				if (size < 12) {
@@ -233,6 +235,8 @@ uint32_t POFParser::parseSection(uint16_t flag, uint32_t pos, uint32_t size)
 					// 12Bytes ?
 					// followed by flash sections separates by ';'
 					// 1B + name + ' ' + cfg data offset (bits) + size (bits)
+			if (size < 12)
+				return -1;
 			content = _raw_data.substr(pos, size);
 			parseFlag26(flag, pos, size, content);
 			break;
@@ -277,11 +281,17 @@ void POFParser::parseFlag26(uint16_t flag, uint32_t pos,
 		std::sregex_token_iterator it{words[i].begin(), words[i].end(),
 			sp_reg, -1};
 		std::vector<std::string> sect{it, {}};
-		uint32_t start = stoul(sect[1], nullptr, 16);
-		uint32_t length = stoul(sect[2], nullptr, 16);
+		if (words[i].empty() || words[i][0] == '\0')
+			continue;
+		if (sect.size() < 3 || sect[0].size() < 2)
+			throw std::runtime_error("Invalid POF section descriptor");
+		const auto start = std::stoul(sect[1], nullptr, 16);
+		const auto length = std::stoul(sect[2], nullptr, 16);
+		if (start > UINT32_MAX || length > std::numeric_limits<int>::max())
+			throw std::runtime_error("POF section offset or length out of range");
 		uint8_t id = static_cast<uint8_t>(sect[0][0]);
 		std::string name = sect[0].substr(1);
 		mem_section.insert(std::pair<std::string, memory_section_t>(
-					name, {id, name, start, NULL, length}));
+					name, {id, name, static_cast<uint32_t>(start), NULL, static_cast<uint32_t>(length)}));
 	}
 }

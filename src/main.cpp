@@ -421,7 +421,8 @@ int main(int argc, char **argv)
 	/* jtag base */
 
 
-	/* if no instruction from user -> select load */
+	/* Preserve automatic selection for Altera, which infers Flash from POF. */
+	[[maybe_unused]] const auto requested_program_type = args.prg_type;
 	if (args.prg_type == Device::PRG_NONE)
 		args.prg_type = Device::WR_SRAM;
 
@@ -515,12 +516,15 @@ int main(int argc, char **argv)
 	if (!args.file_type.compare("svf") ||
 			args.bit_file.find(".svf") != std::string::npos) {
 #ifdef ENABLE_SVF_JTAG
-		SVF_jtag *svf = new SVF_jtag(jtag, args.verbose);
 		try {
-			svf->parse(args.bit_file);
-		} catch (std::exception &e) {
+			SVF_jtag svf(jtag, args.verbose);
+			svf.parse(args.bit_file);
+			jtag->flush();
+		} catch (const std::exception &e) {
+			delete jtag;
 			return EXIT_FAILURE;
 		}
+		delete jtag;
 		return EXIT_SUCCESS;
 #else
 		printError("Support for SVF Jtag was not enabled at compile time");
@@ -557,7 +561,7 @@ int main(int argc, char **argv)
 		} else if (fab == "altera") {
 #ifdef ENABLE_ALTERA_SUPPORT
 			fpga = new Altera(jtag, args.bit_file, args.file_type,
-				args.prg_type, args.fpga_part, args.bridge_path, args.verify,
+				requested_program_type, args.fpga_part, args.bridge_path, args.verify,
 				args.verbose, args.flash_sector, args.skip_load_bridge, args.skip_reset);
 #else
 			printError("Support for Altera FPGAs was not enabled at compile time");

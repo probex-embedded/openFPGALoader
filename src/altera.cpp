@@ -10,6 +10,7 @@
 
 #include <map>
 #include <string>
+#include <vector>
 
 #include "common.hpp"
 #include "device.hpp"
@@ -52,6 +53,15 @@ Altera::Altera(Jtag *jtag, const std::string &filename,
 	} else {
 		_fpga_family = CYCLONE_MISC;  // FIXME
 	}
+
+	if (prg_type == Device::PRG_NONE)
+		prg_type = (_fpga_family == MAX10_FAMILY && _file_extension == "pof")
+			? Device::WR_FLASH : Device::WR_SRAM;
+
+	if (_fpga_family == MAX10_FAMILY && prg_type == Device::WR_SRAM &&
+			(!_filename.empty() || !_file_extension.empty()))
+		throw std::runtime_error("MAX 10 SRAM requires a Quartus .sof-derived SVF file. "
+			"Use --write-flash for internal Flash.");
 
 	if (prg_type == Device::RD_FLASH) {
 		_mode = Device::READ_MODE;
@@ -401,45 +411,28 @@ bool Altera::max10_program_ufm(const Altera::max10_mem_t *mem, uint32_t offset,
 	sectors_mask_start_end_addr(mem, update_sectors,
 		&start_addr, &end_addr, &erase_sectors_mask);
 
-	RawParser _bit(_filename, true);
-	_bit.parse();
+	if (update_sectors && erase_sectors_mask != update_sectors)
+		throw std::runtime_error("MAX 10 raw Flash writes require contiguous sectors");
+
+	const uint32_t region_size = (end_addr - start_addr) * 4;
+	if (offset % 4 || offset >= region_size)
+		throw std::runtime_error("MAX 10 Flash offset must be word aligned and inside the selected sectors");
+
+	RawParser bit(_filename, true);
+	if (bit.parse() != EXIT_SUCCESS)
+		return false;
 	if (_verbose)
-		_bit.displayHeader();
+		bit.displayHeader();
 
-	const uint8_t *data = _bit.getData();
-	const uint32_t length = _bit.getLength() / 8;
-	const uint32_t base_addr = start_addr + offset / 4; // 32bit align
-	const uint32_t flash_len = (end_addr - base_addr) * 4; // Byte align
+	const uint8_t *data = bit.getData();
+	const uint32_t length = bit.getLength() / 8;
+	if (!length || length > region_size - offset)
+		throw std::runtime_error("MAX 10 raw image is empty or exceeds the selected sectors");
 
-	/* check */
-	if (base_addr > end_addr) { // wrong offset
-		printError("Error: start offset is out of xFM region");
-		return false;
-	}
-	if (flash_len < length) { // too big file
-		printError("Error: no enough space to write\n");
-		return false;
-	}
-	if (base_addr + (length / 4) > end_addr) {
-		printError("Error: end address is out of xFM region");
-		return false;
-	}
-
-	uint8_t *buff = (uint8_t *)malloc(length);
-	if (!buff) {
-		printError("max10_program_ufm: Failed to allocate buffer");
-		return false;
-	}
-
-	/* data needs to be re-ordered */
-	for (uint32_t i = 0; i < length; i+=4) {
-		for (int b = 0; b < 4; b++) {
-			buff[i + b] = data[i + (3-b)];
-		}
-	}
-
-	printf("%x %x %x %x\n", update_sectors, erase_sectors_mask,
-		base_addr, end_addr);
+	const uint32_t base_addr = start_addr + offset / 4;
+	std::vector<uint8_t> buff((length + 3) & ~3U, 0xff);
+	for (uint32_t i = 0; i < length; ++i)
+		buff[i ^ 3U] = data[i];
 
 	// Start!
 	max10_flow_enable();
@@ -455,17 +448,11 @@ bool Altera::max10_program_ufm(const Altera::max10_mem_t *mem, uint32_t offset,
 	// CFM2 follow UFM0, etc...
 	// so we don't need to iterate
 	printInfo("Write xFM");
-	writeXFM(buff, base_addr, 0, length / 4);
+	writeXFM(buff.data(), base_addr, 0, buff.size() / 4);
 
-	/* Verify */
-	if (_verify)
-		verifyxFM(buff, base_addr, 0, length / 4);
-
+	const bool verified = !_verify || verifyxFM(buff.data(), base_addr, 0, buff.size() / 4) == 0;
 	max10_flow_disable();
-
-	free(buff);
-
-	return true;
+	return verified;
 }
 
 void Altera::max10_program(unsigned int offset)
@@ -487,13 +474,17 @@ void Altera::max10_program(unsigned int offset)
 	update_sectors = max10_flash_sectors_to_mask(_flash_sectors);
 
 	if (_file_extension != "pof") {
-		max10_program_ufm(&mem, offset,
-			(_flash_sectors.size() == 0) ? 0 : update_sectors);
+		if (!max10_program_ufm(&mem, offset, _flash_sectors.empty() ? 0 : update_sectors))
+			throw std::runtime_error("MAX 10 raw Flash programming or verification failed");
 		return;
 	}
 
+	if (offset)
+		throw std::runtime_error("MAX 10 POF uses fixed partition addresses");
+
 	POFParser _bit(_filename, _verbose);
-	_bit.parse();
+	if (_bit.parse() != EXIT_SUCCESS)
+		throw std::runtime_error("Invalid MAX 10 POF");
 	_bit.displayHeader();
 
 	/*
@@ -539,6 +530,22 @@ void Altera::max10_program(unsigned int offset)
 
 	uint8_t *ufm_data[2], *cfm_data[3];  // memory pointers (2 for UFM, 3 for CFM)
 
+	const uint8_t *payload = _bit.getData("");
+	const uint32_t payload_bytes = _bit.getLength("") / 8;
+	const uint32_t xfm_bytes =
+		(mem.ufm_len[0] + mem.ufm_len[1] + mem.cfm_len[0] + mem.cfm_len[1] + mem.cfm_len[2]) * 4;
+	const uint8_t *ufm = _bit.getData("UFM");
+	if (!ufm || xfm_bytes > payload_bytes - (ufm - payload))
+		throw std::runtime_error("MAX 10 POF is missing the complete xFM image");
+
+	const uint8_t *dsm_data = _bit.getData("ICB");
+	const int dsm_bits = _bit.getLength("ICB");
+	if (update_sectors == 0x1f &&
+			(!dsm_data || dsm_bits <= 0 || dsm_bits % 32 ||
+			 static_cast<uint32_t>(dsm_bits / 32) > mem.dsm_len ||
+			 (dsm_data < ufm + xfm_bytes && dsm_data + dsm_bits / 8 > ufm)))
+		throw std::runtime_error("MAX 10 POF has an invalid ICB section");
+
 	// UFM Mapping
 	ufm_data[1] = _bit.getData("UFM");
 	ufm_data[0] = &ufm_data[1][mem.ufm_len[1] * 4];  // Just after UFM1 (but size may differs
@@ -548,23 +555,26 @@ void Altera::max10_program(unsigned int offset)
 	cfm_data[1] = &cfm_data[2][mem.cfm_len[2] * 4];  // Second CFM section but just after CFM2
 	cfm_data[0] = &cfm_data[1][mem.cfm_len[1] * 4];  // last CFM section but just after CFM1
 
-	// DSM Mapping
-	const uint8_t *dsm_data = _bit.getData("ICB");
-	const int dsm_len = _bit.getLength("ICB") / 32;  // getLength (bits) dsm_len in 32bits word
-
 	// Start!
 	max10_flow_enable();
 
+	const auto check_dsm = [this]() {
+		if (!max10_dsm_verify()) {
+			max10_flow_disable();
+			throw std::runtime_error("MAX 10 DSM verification failed");
+		}
+	};
+
 	max10_flow_erase(&mem, update_sectors);
 	if (update_sectors == 0x1f)
-		max10_dsm_verify();
+		check_dsm();
 
 	/* Write */
 
 	// UFM 1 -> 0
 	base_addr = mem.ufm_addr;
 	for (int i = 1; i >= 0; i--) {
-		if (update_sectors & (1 << i)) {
+		if (update_sectors & (1 << (1 - i))) {
 			printInfo("Write UFM" + std::to_string(i));
 			writeXFM(ufm_data[i], base_addr, 0, mem.ufm_len[i]);
 		}
@@ -582,13 +592,14 @@ void Altera::max10_program(unsigned int offset)
 	}
 
 	/* Verify */
+	uint32_t errors = 0;
 	if (_verify) {
 		// UFM 1 -> 0
 		base_addr = mem.ufm_addr;
 		for (int i = 1; i >= 0; i--) {
-			if (update_sectors & (1 << i)) {
+			if (update_sectors & (1 << (1 - i))) {
 				printInfo("Verify UFM" + std::to_string(i));
-				verifyxFM(ufm_data[i], base_addr, 0, mem.ufm_len[i]);
+				errors += verifyxFM(ufm_data[i], base_addr, 0, mem.ufm_len[i]);
 			}
 			base_addr += mem.ufm_len[i];
 		}
@@ -598,22 +609,27 @@ void Altera::max10_program(unsigned int offset)
 		for (int i = 2; i >= 0; i--) {
 			if (update_sectors & (1 << ((2 - i) + 2))) {
 				printInfo("Verify CFM" + std::to_string(i));
-				verifyxFM(cfm_data[i], base_addr, 0, mem.cfm_len[i]);
+				errors += verifyxFM(cfm_data[i], base_addr, 0, mem.cfm_len[i]);
 			}
 			base_addr += mem.cfm_len[i];
 		}
 	}
 
+	if (errors) {
+		max10_flow_disable();
+		throw std::runtime_error("MAX 10 xFM verification failed");
+	}
+
 	// DSM
 
 	if (update_sectors == 0x1F) {
-		max10_dsm_program(dsm_data, dsm_len);
-		max10_dsm_verify();
+		max10_dsm_program(dsm_data, dsm_bits / 32);
+		check_dsm();
 
 		max10_flow_program_donebit(mem.done_bit_addr);
-		max10_dsm_verify();
+		check_dsm();
 		max10_dsm_program_success(mem.pgm_success_addr);
-		max10_dsm_verify();
+		check_dsm();
 	}
 
 	/* disable ISC flow */
@@ -782,18 +798,17 @@ void Altera::max10_dsm_program(const uint8_t *dsm_data, const uint32_t dsm_len)
 	const int program_del = 5120 / _clk_period;
 	const int write_del = 320000 / _clk_period;
 
-	uint32_t *icb_dat = (uint32_t *)dsm_data;
-	const int len = dsm_len / 32;
 	const uint8_t cmd[2] = MAX10_DSM_ICB_PROGRAM;
 	uint8_t dat[4];
 	/* Instead of writing the full section
 	 * only write word with a value != 0xffffffff
 	 */
-	for (int i = 0; i < len; i++) {
-		if (icb_dat[i] != 0xffffffff) {
+	for (uint32_t i = 0; i < dsm_len; i++) {
+		const uint32_t word = ARRAY2INT32((dsm_data + i * 4));
+		if (word != 0xffffffff) {
 			/* send addr */
 			max10_addr_shift(i);
-			word_to_array(icb_dat[i], dat);
+			word_to_array(word, dat);
 
 			_jtag->shiftIR((unsigned char *)cmd, NULL, IRLENGTH);
 			_jtag->set_state(Jtag::RUN_TEST_IDLE);

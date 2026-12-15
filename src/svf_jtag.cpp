@@ -378,7 +378,7 @@ void SVF_jtag::parse(std::string filename)
 	fs.open(filename);
 	if (!fs.is_open()) {
 		std::cerr << "Error opening svf file " << filename << std::endl;
-		return;
+		throw std::runtime_error("Cannot open SVF file");
 	}
 	unsigned int lineno = 0;
 	int lines_total = std::count(std::istreambuf_iterator<char>(fs),
