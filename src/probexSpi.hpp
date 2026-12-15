@@ -12,7 +12,7 @@ class ProbeXSpi : public FlashInterface, private ProbeXUsb {
 	ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
 		  Use use = Use::Nor);
 	~ProbeXSpi() override;
-	uint32_t epcs_probe_clock() const override { return _epcs_clock; }
+	uint32_t epcs_probe_clock() const override { return _probe_epcs ? _clock_hz : 0; }
 
 	int spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len) override;
 	int spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len) override;
@@ -31,7 +31,8 @@ class ProbeXSpi : public FlashInterface, private ProbeXUsb {
 	void transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len,
 		      bool hold_selected = false);
 
-	uint32_t _epcs_clock = 0;
+	const bool _probe_epcs;
+	uint32_t _clock_hz = 0;
 	unsigned _max_tx = 0;
 	unsigned _max_rx = 0;
 	bool _open = false;

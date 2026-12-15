@@ -25,7 +25,7 @@ constexpr unsigned transfer_header = 4; // V2 body prefix, excluding opcode.
 
 ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
 		     Use use)
-	: ProbeXUsb(verbose, cable, serial)
+	: ProbeXUsb(verbose, cable, serial), _probe_epcs(use == Use::Epcs64)
 {
 	const auto hello = command(0, {1, 2, 2, 0, 0xf4, 0x1f}, 15);
 	if (hello[2] != 2)
@@ -76,8 +76,7 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 		command(spi, {close_spi}, 2);
 		throw std::runtime_error("ProbeX: invalid SPI clock response");
 	}
-	if (use == Use::Epcs64)
-		_epcs_clock = actual_hz;
+	_clock_hz = actual_hz;
 	_open = true;
 }
 
@@ -249,8 +248,14 @@ void ProbeXSpi::configureEf3Serial(const uint8_t *data, uint32_t length)
 
 	const auto deadline = std::chrono::steady_clock::now() + 100ms;
 	do {
-		if (command(spi, {config_io}, 3)[2] == 1)
-			return;
+		if (command(spi, {config_io}, 3)[2] == 1) {
+			// DS600 2.9.4: continue SCLK for 6 us plus 10 periods after DONE.
+			const uint32_t tail_clocks = (6 * _clock_hz + 999999) / 1000000 + 10;
+			transfer(nullptr, nullptr, nullptr, (tail_clocks + 7) / 8);
+			if (command(spi, {config_io}, 3)[2] == 1)
+				return;
+			throw std::runtime_error("ProbeX: EF3 INITN/DONE fell during wakeup");
+		}
 		std::this_thread::sleep_for(1ms);
 	} while (std::chrono::steady_clock::now() < deadline);
 	throw std::runtime_error("ProbeX: EF3 INITN/DONE did not report success");
