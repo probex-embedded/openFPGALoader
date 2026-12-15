@@ -210,6 +210,14 @@ bool Altera::prepare_flash_access()
 
 bool Altera::load_bridge()
 {
+	const std::string_view bridge_path(_spiOverJtagPath);
+	const bool sof_filename = (bridge_path.size() >= 4 &&
+		bridge_path.substr(bridge_path.size() - 4) == ".sof") ||
+		(bridge_path.size() >= 7 && bridge_path.substr(bridge_path.size() - 7) == ".sof.gz");
+	const char *sof_error = "Quartus SFL SOF is incompatible with the openFPGALoader JTAG-SPI bridge";
+	if (sof_filename)
+		throw std::runtime_error(sof_error);
+
 	std::string bitname;
 	if (!_spiOverJtagPath.empty()) {
 		bitname = _spiOverJtagPath;
@@ -243,6 +251,8 @@ bool Altera::load_bridge()
 	try {
 		RawParser bridge(bitname, false);
 		bridge.parse();
+		if (bridge.getLength() >= 32 && memcmp(bridge.getData(), "SOF", 4) == 0)
+			throw std::runtime_error(sof_error);
 		_clk_period = 1e9 / static_cast<float>(_jtag->getClkFreq());
 		programMem(bridge);
 	} catch (std::exception &e) {
