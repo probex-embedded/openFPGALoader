@@ -260,6 +260,11 @@ int main(int argc, char **argv)
 			printError("Topaz Tz170 JTAG supports up to 10 MHz at 3.3 V");
 			return EXIT_FAILURE;
 		}
+		if ((args.board == "trion_t120_bga324_jtag" || args.board == "trion_t120_bga576_jtag") &&
+		    args.freq > 25000000U) {
+			printError("Trion T120 JTAG supports up to 25 MHz");
+			return EXIT_FAILURE;
+		}
 		args.spi_flash_type = board->spi_bpi == SPI_FLASH;
 	}
 
@@ -903,6 +908,10 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			efinix_part = "t8f81";
 		else if (args.board == "titanium_ti60_f225")
 			efinix_part = "ti60f225";
+		else if (args.board == "trion_t120_bga324")
+			efinix_part = "t120f324";
+		else if (args.board == "trion_t120_bga576")
+			efinix_part = "t120f576";
 #endif
 		const bool efinix_passive = efinix_part && args.prg_type == Device::WR_SRAM;
 		if (args.pin_config || (!efinix_part && board && (board->manufacturer != "none" || board->reset_pin)) ||
@@ -938,8 +947,11 @@ int spi_comm(struct arguments args, const cable_t &cable,
 					throw std::runtime_error(image_required);
 			}
 			if (efinix_passive) {
-				const auto use = args.board == "xyloni_spi" ?
-					ProbeXSpi::Use::EfinixT8 : ProbeXSpi::Use::EfinixTi60;
+				auto use = ProbeXSpi::Use::EfinixT120;
+				if (args.board == "xyloni_spi")
+					use = ProbeXSpi::Use::EfinixT8;
+				else if (args.board == "titanium_ti60_f225")
+					use = ProbeXSpi::Use::EfinixTi60;
 				{
 					ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, use);
 					spi.configureEfinix(image->getData(), image->getLength() / 8);

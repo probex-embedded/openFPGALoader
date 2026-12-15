@@ -65,7 +65,9 @@ class Efinix: public Device, FlashInterface {
 				const int length, const bool unprotect_flash);
 #endif
 		bool programJTAG(const uint8_t *data, const int length);
-		bool programTopazJTAG(const uint8_t *data, int length);
+		bool programCheckedJTAG(const uint8_t *data, int length, uint32_t idcode,
+			const char *device);
+		bool isTrionT120() const;
 		bool post_flash_access() override;
 		bool prepare_flash_access() override;
 		FtdiSpi *_spi;

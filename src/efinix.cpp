@@ -65,6 +65,12 @@ Efinix::Efinix(Jtag* jtag, const std::string &filename,
 	const uint32_t idcode = _jtag->get_target_device_id();
 	if (board_name == "titanium_ti180_j484_jtag" && (idcode & 0x0fffffff) != 0x00690a79)
 		throw std::runtime_error("Ti180J484 profile requires a Ti180 TAP");
+	if (isTrionT120()) {
+		if ((idcode & 0x0fffffff) != 0x00220a79)
+			throw std::runtime_error("Trion T120 profile requires a T55/T85/T120 TAP");
+		if (prg_type == Device::WR_SRAM && _file_extension != "bit")
+			throw std::runtime_error("Trion T120 JTAG SRAM requires an Efinity .bit");
+	}
 	const std::string family = fpga_list[idcode].family;
 	if (family == "Topaz") {
 		if (_jtag->getClkFreq() > 10000000)
@@ -217,15 +223,18 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 	if (_verbose)
 		bit->displayHeader();
 
-	if (_fpga_family == TOPAZ_FAMILY && _mode == MEM_MODE) {
+	if ((_fpga_family == TOPAZ_FAMILY || isTrionT120()) && _mode == MEM_MODE) {
 		const auto hdr = bit->getHeader();
+		const std::string expected = isTrionT120() ? _device_package : "tz170j484";
 		const auto device = hdr.find("device");
 		if (device != hdr.end()) {
 			auto target = device->second;
 			std::transform(target.begin(), target.end(), target.begin(),
 				[](unsigned char c) { return std::tolower(c); });
-			if (target != "tz170j484")
-				throw std::runtime_error("Topaz Tz170 bitstream device mismatch");
+			if (target != expected)
+				throw std::runtime_error("Efinix bitstream device mismatch for " + expected);
+		} else if (isTrionT120()) {
+			throw std::runtime_error("Trion T120 bitstream is missing the device header");
 		}
 	}
 
@@ -383,7 +392,13 @@ bool Efinix::programSPI(unsigned int offset, const uint8_t *data,
 #define ENTERUSER      0x07
 #define USER1          0x08
 
-bool Efinix::programTopazJTAG(const uint8_t *data, int length)
+bool Efinix::isTrionT120() const
+{
+	return _device_package == "t120f324" || _device_package == "t120f576";
+}
+
+bool Efinix::programCheckedJTAG(const uint8_t *data, int length, uint32_t idcode,
+		const char *device)
 {
 	if (length <= 0)
 		return false;
@@ -391,11 +406,13 @@ bool Efinix::programTopazJTAG(const uint8_t *data, int length)
 		uint8_t id[4] = {};
 		_jtag->shiftIR(IDCODE, _irlen);
 		_jtag->shiftDR(nullptr, id, 32);
-		return id[0] == 0x79 && id[1] == 0x9a && id[2] == 0x69 && !(id[3] & 0x0f);
+		const uint32_t found = id[0] | (uint32_t(id[1]) << 8) |
+			(uint32_t(id[2]) << 16) | (uint32_t(id[3] & 0x0f) << 24);
+		return found == idcode;
 	};
 	_jtag->go_test_logic_reset();
 	if (!check_id()) {
-		printError("Topaz Tz170 JTAG IDCODE check failed");
+		printError(std::string(device) + " JTAG IDCODE check failed");
 		return false;
 	}
 	// AN038: Clock the image and its zero flush in one Shift-DR scan.
@@ -422,7 +439,7 @@ bool Efinix::programTopazJTAG(const uint8_t *data, int length)
 		if (!shift(data + offset, count, Jtag::SHIFT_DR)) {
 			_jtag->go_test_logic_reset();
 			_jtag->flush();
-			printError("Topaz Tz170 configuration TDO echo mismatch");
+			printError(std::string(device) + " configuration TDO echo mismatch");
 			return false;
 		}
 		offset += count;
@@ -430,25 +447,32 @@ bool Efinix::programTopazJTAG(const uint8_t *data, int length)
 	if (!shift(zeros.data(), zeros.size(), Jtag::EXIT1_DR)) {
 		_jtag->go_test_logic_reset();
 		_jtag->flush();
-		printError("Topaz Tz170 configuration TDO echo mismatch in zero flush");
+		printError(std::string(device) + " configuration TDO echo mismatch in zero flush");
 		return false;
 	}
 	_jtag->shiftIR(ENTERUSER, _irlen, Jtag::RUN_TEST_IDLE);
 	_jtag->toggleClk(100);
 	_jtag->flush();
-	usleep(25); // Tz170 tUSER minimum.
+	usleep(25); // tUSER minimum.
 	if (!check_id()) {
-		printError("Topaz Tz170 JTAG IDCODE check failed after ENTERUSER");
+		printError(std::string(device) + " JTAG IDCODE check failed after ENTERUSER");
 		return false;
 	}
-	printSuccess("Topaz Tz170 JTAG transport verified");
+	printSuccess(std::string(device) + " JTAG transport verified");
 	return true;
 }
 
 bool Efinix::programJTAG(const uint8_t *data, const int length)
 {
 	if (_fpga_family == TOPAZ_FAMILY)
-		return programTopazJTAG(data, length);
+		return programCheckedJTAG(data, length, 0x00699a79, "Topaz Tz170");
+	if (isTrionT120() && !_spi) {
+		if (_jtag->get_chain_len() != 1) {
+			printError("Trion T120 checked JTAG requires a single TAP");
+			return false;
+		}
+		return programCheckedJTAG(data, length, 0x00220a79, "Trion T120");
+	}
 	int xfer_len = _jtag->preferred_xfer_bits(512 * 8) / 8;
 	Jtag::tapState_t tx_end;
 
@@ -558,6 +582,13 @@ bool Efinix::prepare_flash_access()
 		EfinixHexParser bridge(bitname, true);
 		if (bridge.parse() != EXIT_SUCCESS || bridge.getLength() == 0)
 			return false;
+		if (isTrionT120()) {
+			auto device = bridge.getHeaderVal("device");
+			std::transform(device.begin(), device.end(), device.begin(),
+				[](unsigned char c) { return std::tolower(c); });
+			if (device != _device_package)
+				throw std::runtime_error("Trion T120 Flash bridge device mismatch");
+		}
 		const uint8_t *data = bridge.getData();
 		const int length = bridge.getLength() / 8;
 		if (!programJTAG(data, length))
