@@ -169,7 +169,7 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 	for (uint32_t rest = 0; rest < len; rest += xfer_len) {
 		if ((xfer_len + rest) > len)  // len < buffer size
 			xfer_len = len - rest;  // reduce xfer len
-		uint16_t tt = (xfer_len + 7) >> 3;  // convert to Byte
+		const uint32_t tt = (xfer_len + 7) >> 3;  // convert to Byte
 		memset(_tms, tms, tt);  // fill tms buffer
 		if (tx_ptr)
 			memcpy(_tditdo, tx_ptr, tt);
@@ -178,7 +178,7 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 		_num_bits = xfer_len;  // set buffer size in bit
 		if (end && xfer_len + rest == len) {  // last sequence: set tms 1
 			_last_tms = 1;
-			uint16_t idx = _num_bits - 1;
+			const uint32_t idx = _num_bits - 1;
 			_tms[(idx >> 3)] |= (1 << (idx & 0x07));
 		}
 		if(!ll_write((rx) ? rx_ptr : NULL))  // write
