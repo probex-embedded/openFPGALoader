@@ -196,8 +196,10 @@ Lattice::Lattice(Jtag *jtag, const std::string filename, const std::string &file
 	std::string family = fpga_list[idcode].family;
 	if (family == "MachXO2") {
 		_fpga_family = MACHXO2_FAMILY;
-	} else if (family == "MachXO3L" || family == "MachXO3LF") {
+	} else if (family == "MachXO3L") {
 		_fpga_family = MACHXO3_FAMILY;
+	} else if (family == "MachXO3LF") {
+		_fpga_family = MACHXO3LF_FAMILY;
 	} else if (family == "MachXO3D") {
 		_fpga_family = MACHXO3D_FAMILY;
 
@@ -297,7 +299,7 @@ bool Lattice::checkStatus(uint64_t val, uint64_t mask)
 
 bool Lattice::preload()
 {
-	if (_fpga_family == NEXUS_FAMILY) {
+	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO3LF_FAMILY) {
 		// Shift all ones through the complete boundary register. Its size
 		// depends on the device, but only the final register contents matter.
 		uint8_t ones[512];
@@ -337,6 +339,7 @@ bool Lattice::program_mem()
 	/* read ID Code 0xE0 and compare to bitstream */
 	uint32_t bit_idcode = std::stoul(_bit.getHeaderVal("idcode").c_str(), NULL, 16);
 	const bool nexus = _fpga_family == NEXUS_FAMILY;
+	const bool xo_flash = _fpga_family == MACHXO2_FAMILY || _fpga_family == MACHXO3LF_FAMILY;
 	const bool encrypted = nexus && _bit.encrypted();
 	uint32_t idcode = encrypted ? _jtag->get_target_device_id() : idCode();
 	if (idcode != bit_idcode) {
@@ -507,10 +510,9 @@ bool Lattice::program_mem()
 		_jtag->toggleClk(2);
 	}
 
-	// Fill both queued Raw JTAG USB transfers on MachXO2 and Nexus.
+	// Fill both queued Raw JTAG USB transfers on MachXO2, MachXO3LF and Nexus.
 	uint8_t tmp[8192];
-	int size = (_fpga_family == MACHXO2_FAMILY || nexus)
-		? sizeof(tmp) : 1024;
+	int size = (xo_flash || nexus) ? sizeof(tmp) : 1024;
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 
 	ProgressBar progress("Loading", length, 50, _quiet);
@@ -561,7 +563,7 @@ bool Lattice::program_mem()
 		uint64_t status_val = 0;
 		if (_fpga_family == MACHXO3D_FAMILY)
 			status_mask = REG_STATUS_MACHXO3D_CNF_CHK_MASK;
-		else if (_fpga_family == MACHXO2_FAMILY) {
+		else if (xo_flash) {
 			status_val = REG_STATUS_DONE;
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
 				| REG_STATUS_CNF_CHK_MASK;
@@ -583,7 +585,7 @@ bool Lattice::program_mem()
 		} else {
 			progress.fail();
 			displayReadReg(readStatusReg());
-			if (_fpga_family == MACHXO2_FAMILY || nexus) {
+			if (xo_flash || nexus) {
 				DisableISC();
 				_jtag->go_test_logic_reset();
 			}
@@ -645,14 +647,14 @@ bool Lattice::program_mem()
 /* A Diamond JEDEC can carry configuration, EBR initialization and TAG
  * pages. Use the actual die's address space, including parts sharing an ID.
  */
-static bool machxo2_flash_data(JedParser &jed, uint32_t id,
+static bool machxo_flash_data(JedParser &jed, uint32_t id, bool machxo3lf,
 		std::vector<std::string> &cfg,
 		std::map<size_t, std::vector<std::string>> &ufm)
 {
-	const size_t cfg_pages[] = {575, 1151, 2175, 3198, 5758, 9211};
-	const size_t ufm_pages[] = {0, 191, 511, 639, 767, 2046};
+	const size_t cfg_pages[] = {575, 1151, 2175, 3198, 5758, 9211, 12539};
+	const size_t ufm_pages[] = {0, 191, 511, 639, 767, 2046, 3582};
 	const size_t density = (id >> 12) & 7;
-	if (density >= sizeof(cfg_pages) / sizeof(cfg_pages[0]))
+	if (machxo3lf ? (density == 0 || density > 6) : density > 5)
 		return false;
 
 	for (size_t section = 0; section < jed.nb_section(); ++section) {
@@ -671,7 +673,7 @@ static bool machxo2_flash_data(JedParser &jed, uint32_t id,
 		size_t page = offset / 128;
 		if (note == "TAG DATA") {
 			// Diamond's 7000 TAG offsets include one extra padding page.
-			const size_t first_tag = cfg_pages[density] + (density == 5);
+			const size_t first_tag = cfg_pages[density] + (!machxo3lf && density == 5);
 			if (page < first_tag)
 				return false;
 			page -= first_tag;
@@ -706,7 +708,8 @@ static bool machxo2_flash_data(JedParser &jed, uint32_t id,
 
 bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 {
-	const bool machxo2 = _fpga_family == MACHXO2_FAMILY;
+	const bool machxo3lf = _fpga_family == MACHXO3LF_FAMILY;
+	const bool partitioned_jedec = _fpga_family == MACHXO2_FAMILY || machxo3lf;
 	bool update_features = true;
 	uint64_t featuresRow;
 	uint16_t feabits;
@@ -716,9 +719,10 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 
 	if (_file_extension == "jed") {
 		auto &jed = *static_cast<JedParser *>(_cbp);
-		if (machxo2) {
-			if (!machxo2_flash_data(jed, _jtag->get_target_device_id(), cfg_data, ufm_sections)) {
-				printError("Invalid MachXO2 JEDEC page layout for the detected device");
+		if (partitioned_jedec) {
+			if (!machxo_flash_data(jed, _jtag->get_target_device_id(), machxo3lf, cfg_data, ufm_sections)) {
+				printError(machxo3lf ? "Invalid MachXO3LF JEDEC page layout for the detected device" :
+					"Invalid MachXO2 JEDEC page layout for the detected device");
 				return false;
 			}
 			update_features = jed.hasFeatureBits();
@@ -753,8 +757,8 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 		feabits = 0x460;
 	}
 
-	const auto fail = [this, machxo2]() {
-		if (machxo2) {
+	const auto fail = [this, partitioned_jedec]() {
+		if (partitioned_jedec) {
 			DisableISC();
 			_jtag->go_test_logic_reset();
 		}
@@ -811,7 +815,7 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 		if (!flashProg(0, "UFM", data))
 			return fail();
 
-		if (machxo2 && _verify) {
+		if (partitioned_jedec && _verify) {
 			wr_rd(LSC_WRITE_ADDRESS, tx, 4, NULL, 0);
 			_jtag->set_state(Jtag::RUN_TEST_IDLE);
 			_jtag->toggleClk(1000);
@@ -819,7 +823,7 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 				return fail();
 		}
 	}
-	if (machxo2 && !checkStatus(0, REG_STATUS_BUSY | REG_STATUS_FAIL))
+	if (partitioned_jedec && !checkStatus(0, REG_STATUS_BUSY | REG_STATUS_FAIL))
 		return fail();
 
 	/* missing usercode update */
@@ -862,7 +866,7 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 	/* disable configuration mode */
 	printInfo("Disable configuration: ", false);
 	const bool disabled = DisableISC();
-	if (machxo2)
+	if (partitioned_jedec)
 		_jtag->go_test_logic_reset();
 	if (disabled)
 		printSuccess("DONE");
@@ -967,6 +971,9 @@ bool Lattice::clearSRAM()
 		wr_rd(REFRESH, NULL, 0, NULL, 0);
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 		_jtag->toggleClk(2);
+	} else if (_fpga_family == MACHXO3LF_FAMILY) {
+		preload();
+		wr_rd(BYPASS, NULL, 0, NULL, 0);
 	} else {
 		uint8_t ones[26];
 		memset(ones, 0xff, sizeof(ones));
@@ -1090,8 +1097,8 @@ bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 		if (_verbose)
 			_jed.displayHeader();
 
-		/* MachXO2 validates the page layout before clearing SRAM. */
-		if (_fpga_family != MACHXO2_FAMILY)
+		/* MachXO2 and MachXO3LF validate the layout before clearing SRAM. */
+		if (_fpga_family != MACHXO2_FAMILY && _fpga_family != MACHXO3LF_FAMILY)
 			clearSRAM();
 
 		if (_fpga_family == MACHXO3D_FAMILY)
@@ -1099,12 +1106,19 @@ bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 		else
 			retval = program_intFlash(
 					reinterpret_cast<ConfigBitstreamParser*>(&_jed));
-		/* for machXO2 and unlike TN02155 & TN1204 ISC_DISABLE is required
-		 * and REFRESH no
-		 * TODO: same for machXO3x ?
-		 */
+		/* MachXO2 enters user mode after ISC_DISABLE. MachXO3LF offline
+		 * programming requires a REFRESH after successful programming. */
 		if (_fpga_family == MACHXO2_FAMILY)
 			return retval;
+		if (_fpga_family == MACHXO3LF_FAMILY) {
+			if (!retval || _skip_reset)
+				return retval;
+			const bool loaded = loadConfiguration();
+			if (!loaded)
+				printError("MachXO3LF REFRESH failed");
+			_jtag->go_test_logic_reset();
+			return loaded;
+		}
 
 		return post_flash_access() && retval;
 	} else if (_file_extension == "fea") {
@@ -1703,7 +1717,7 @@ bool Lattice::verifyFlashPages(const std::vector<std::string> &data, uint8_t com
 	uint8_t tx_buf[16] = {}, rx_buf[16];
 	_jtag->shiftIR(&command, NULL, 8, Jtag::PAUSE_IR);
 
-	const auto idle = _fpga_family == MACHXO2_FAMILY ?
+	const auto idle = (_fpga_family == MACHXO2_FAMILY || _fpga_family == MACHXO3LF_FAMILY) ?
 		std::max(2U, (_jtag->getClkFreq() + 999999U) / 1000000U) : 2U;
 	bool failure = false;
 	ProgressBar progress("Verifying", data.size(), 50, _quiet);
@@ -1803,7 +1817,9 @@ bool Lattice::loadConfiguration()
 	_jtag->toggleClk(1000);
 	if (!pollBusyFlag())
 		return false;
-	if (!checkStatus(REG_STATUS_DONE, REG_STATUS_DONE))
+	const auto mask = _fpga_family == MACHXO3LF_FAMILY ?
+		REG_STATUS_DONE | REG_STATUS_FAIL | REG_STATUS_CNF_CHK_MASK : REG_STATUS_DONE;
+	if (!checkStatus(REG_STATUS_DONE, mask))
 		return false;
 	return true;
 }

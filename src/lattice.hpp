@@ -77,6 +77,7 @@ class Lattice: public Device, FlashInterface {
 			ECP5_FAMILY = 3,
 			NEXUS_FAMILY = 4,
 			ECP3_FAMILY,
+			MACHXO3LF_FAMILY,
 			UNKNOWN_FAMILY = 999
 		};
 
