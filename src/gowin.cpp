@@ -55,6 +55,7 @@
 #  define STATUS_READY				(1 << 15)
 #  define STATUS_POR				(1 << 16)
 #  define STATUS_FLASH_LOCK			(1 << 17)
+#define STATUS_CONFIG_ERRORS (STATUS_CRC_ERROR | STATUS_BAD_COMMAND | STATUS_ID_VERIFY_FAILED | STATUS_TIMEOUT)
 
 #define EF_PROGRAM			0x71
 #define EFLASH_ERASE		0x75
@@ -279,64 +280,79 @@ void Gowin::programFlash()
 		length = _fs->getLength();
 	}
 
-	_jtag->setClkFreq(2500000);  // default for GOWIN, should use LoadingRate from file header
+	_jtag->setClkFreq(2500000);  // TN653 Table 2-5 for GW1N(R)-6/9.
+	const auto flash_clock = _jtag->getClkFreq();
+	if (is_gw1n9 && (flash_clock < 2375000 || flash_clock > 2625000))
+		printWarn("Gowin GW1N(R)-9 embedded Flash TCK is " + std::to_string(flash_clock) +
+			" Hz, outside the TN653 tolerance of 2.5 MHz ±5%");
 
 	send_command(CONFIG_DISABLE);
 	send_command(0);
 	_jtag->set_state(Jtag::TEST_LOGIC_RESET);
 	uint32_t state = readStatusReg();
 	if ((state & (STATUS_GOWIN_VLD | STATUS_POR)) == 0) {
-		displayReadReg("Either GOWIN_VLD or POR should be set, aborting", state);
-		return;
+		displayReadReg("Before programming embedded Flash", state);
+		throw std::runtime_error("Gowin device not ready for embedded Flash programming");
 	}
 
-	if (!eraseSRAM())
-		return;
-
-	if (!enableCfg())
-		return;
+	if (!eraseSRAM()) {
+		disableCfg();
+		throw std::runtime_error("Gowin SRAM erase failed before embedded Flash programming");
+	}
 	if (!eraseFLASH())
-		return;
-	if (!disableCfg())
-		return;
-	/* test status a faire */
-	if (data) {
-		if (!writeFLASH(0, data, length))
-			return;
+		throw std::runtime_error("Gowin embedded Flash erase failed");
+	if (data && !writeFLASH(0, data, length)) {
+		disableCfg();
+		throw std::runtime_error("Gowin embedded Flash image write failed");
 	}
 
 	if (_mcufw) {
 		const uint8_t *mcu_data = _mcufw->getData();
 		int mcu_length = _mcufw->getLength();
-		if (!writeFLASH(0x380, mcu_data, mcu_length))
-			return;
+		if (!writeFLASH(0x380, mcu_data, mcu_length)) {
+			disableCfg();
+			throw std::runtime_error("Gowin embedded Flash MCU image write failed");
+		}
 	}
 
 	if (_userflash) {
 		const uint8_t *userflash_data = _userflash->getData();
 		int userflash_length = _userflash->getLength();
-		if (!writeFLASH(0x6D0, userflash_data, userflash_length, true))
-			return;
+		if (!writeFLASH(0x6D0, userflash_data, userflash_length, true)) {
+			disableCfg();
+			throw std::runtime_error("Gowin embedded user Flash write failed");
+		}
 	}
 
-	if (_verify)
-		printWarn("writing verification not supported");
-
 	if (!disableCfg())
-		return;
-	send_command(RELOAD);
-	send_command(NOOP);
+		throw std::runtime_error("Gowin could not leave the embedded Flash edit mode");
+
+	state = readStatusReg();
+	if (state & STATUS_CONFIG_ERRORS) {
+		displayReadReg("After writing embedded Flash", state);
+		throw std::runtime_error("Gowin embedded Flash write status failed");
+	}
+
+	reset();
+	_jtag->flush();
 
 	/* wait for reload */
 	usleep(4*150*1000); // FIXME: adapt delay for each family/model
 
-	/* check if file checksum == checksum in FPGA */
-	/* don't try to read checksum in mcufw mode only */
-	if (!skip_checksum && data)
-		checkCRC();
-
+	state = readStatusReg();
 	if (_verbose)
-		displayReadReg("after program flash", readStatusReg());
+		displayReadReg("After reloading embedded Flash", state);
+	if (data && (state & (STATUS_DONE_FINAL | STATUS_CONFIG_ERRORS)) != STATUS_DONE_FINAL) {
+		displayReadReg("Embedded Flash reload status", state);
+		throw std::runtime_error("Gowin embedded Flash reload failed");
+	}
+	if (data && !skip_checksum) {
+		checkCRC();
+		if (_verify)
+			printInfo("Embedded Flash verified after reload by status and USERCODE");
+	}
+	if (_verify && (_mcufw || _userflash))
+		printWarn("Embedded Flash auxiliary data has no byte readback verification");
 }
 
 void Gowin::programExtFlash(unsigned int offset, bool unprotect_flash)
@@ -379,8 +395,11 @@ void Gowin::program(unsigned int offset, bool unprotect_flash)
 	if (_mode == FLASH_MODE) {
 		if (_external_flash)
 			programExtFlash(offset, unprotect_flash);
-		else
+		else {
+			if (offset)
+				throw std::runtime_error("Gowin embedded Flash configuration starts at address zero");
 			programFlash();
+		}
 	} else if (_mode == MEM_MODE) {
 		programSRAM();
 	}
@@ -786,8 +805,7 @@ bool Gowin::writeSRAM(const uint8_t *data, int length)
 	uint32_t status_reg = readStatusReg();
 	if (_verbose)
 		displayReadReg("after write sram", status_reg);
-	const uint32_t errors = STATUS_CRC_ERROR | STATUS_BAD_COMMAND | STATUS_ID_VERIFY_FAILED | STATUS_TIMEOUT;
-	if ((status_reg & (STATUS_DONE_FINAL | errors)) == STATUS_DONE_FINAL) {
+	if ((status_reg & (STATUS_DONE_FINAL | STATUS_CONFIG_ERRORS)) == STATUS_DONE_FINAL) {
 		printSuccess("DONE");
 		return true;
 	} else {
@@ -846,7 +864,7 @@ bool Gowin::eraseFLASH()
 			break;
 		}
 	}
-	if (readStatusReg() & STATUS_DONE_FINAL) {
+	if (readStatusReg() & (STATUS_DONE_FINAL | STATUS_CONFIG_ERRORS)) {
 		printError("FAIL");
 		progress.fail();
 		return false;
