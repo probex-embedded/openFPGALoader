@@ -8,10 +8,12 @@
 #include "svf_jtag.hpp"
 
 #include <stdexcept>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <chrono>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -19,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <map>
+#include <thread>
 #include <vector>
 
 #include "jtag.hpp"
@@ -253,57 +256,95 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 	}
 }
 
-/* Implementation partielle de la spec */
 void SVF_jtag::parse_runtest(std::vector<std::string> const &vstr)
 {
-	unsigned int pos = 1;
-	int nb_iter = 0;
-	int run_state = -1;
-	int end_state = -1;
-	double min_duration = -1;
-	// 0 => RUNTEST
-	// 1 => Ca depend
-	if (isalpha(vstr[pos][0])) {
-		run_state = fsm_state[vstr[1]];
-		pos++;
+	auto run_state = _run_state;
+	auto end_state = _end_state;
+	const auto stable_state = [this](const std::string &name) {
+		const auto state = fsm_state.find(name);
+		if (state == fsm_state.end() ||
+				(state->second != Jtag::TEST_LOGIC_RESET && state->second != Jtag::RUN_TEST_IDLE &&
+				 state->second != Jtag::PAUSE_IR && state->second != Jtag::PAUSE_DR))
+			throw std::runtime_error("RUNTEST requires a stable TAP state");
+		return static_cast<Jtag::tapState_t>(state->second);
+	};
+	size_t pos = 1;
+	if (pos < vstr.size() && std::isalpha(static_cast<unsigned char>(vstr[pos].front())))
+		end_state = run_state = stable_state(vstr[pos++]);
+	if (pos + 1 >= vstr.size())
+		throw std::runtime_error("RUNTEST requires a clock count or minimum time");
+
+	const auto seconds = [&]() {
+		if (pos + 1 >= vstr.size() || vstr[pos + 1] != "SEC")
+			throw std::runtime_error("RUNTEST requires a time in SEC");
+		size_t consumed = 0;
+		const double value = std::stod(vstr[pos], &consumed);
+		if (consumed != vstr[pos].size() || !std::isfinite(value) || value < 0 ||
+				value > std::numeric_limits<int>::max())
+			throw std::runtime_error("RUNTEST invalid time");
+		pos += 2;
+		return value;
+	};
+
+	int clocks = 0;
+	double minimum = 0;
+	double maximum = 0;
+	const bool timed_only = vstr[pos + 1] == "SEC";
+	bool have_minimum = timed_only;
+	if (!timed_only) {
+		if (vstr[pos + 1] != "TCK")
+			throw std::runtime_error("RUNTEST supports only TCK for an explicit clock count");
+		const auto &count = vstr[pos];
+		const auto parsed = std::from_chars(count.data(), count.data() + count.size(), clocks);
+		if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size() || clocks <= 0)
+			throw std::runtime_error("RUNTEST invalid TCK count");
+		pos += 2;
+		have_minimum = pos + 1 < vstr.size() && vstr[pos + 1] == "SEC";
 	}
-	if (!vstr[pos + 1].compare("SEC")) {
-		min_duration = atof(vstr[pos].c_str());
-		pos++;
-		pos++;
-	} else {
-		nb_iter = atoi(vstr[pos].c_str());
-		pos++;
-		pos++;  // run_clk field, ignored.
-		if (((pos + 1) < vstr.size()) &&
-			(!vstr[pos + 1].compare("SEC"))) {
-			min_duration = atof(vstr[pos].c_str());
-			pos++;
-			pos++;
-		}
+	if (have_minimum)
+		minimum = seconds();
+
+	if (pos < vstr.size() && vstr[pos] == "MAXIMUM") {
+		++pos;
+		maximum = seconds();
+		if (!have_minimum || maximum <= minimum)
+			throw std::runtime_error("RUNTEST MAXIMUM must exceed minimum time");
 	}
-	auto res = find(begin(vstr) + pos, end(vstr), "ENDSTATE");
-	if (res != end(vstr)) {
-		res++;
-		end_state = fsm_state[*res];
+	if (pos + 1 < vstr.size() && vstr[pos] == "ENDSTATE") {
+		end_state = stable_state(vstr[pos + 1]);
+		pos += 2;
 	}
-	if (run_state != -1) {
-		_run_state = (Jtag::tapState_t)run_state;
+	if (pos != vstr.size())
+		throw std::runtime_error("RUNTEST unexpected arguments");
+
+	const uint32_t hz = _jtag->getClkFreq();
+	if (timed_only && minimum > 0) {
+		const double required = std::ceil(minimum * hz);
+		if (!hz || required > std::numeric_limits<int>::max())
+			throw std::runtime_error("RUNTEST timed clock count is outside the supported range");
+		clocks = static_cast<int>(required);
 	}
-	if (end_state != -1) {
-		_end_state = (Jtag::tapState_t)end_state;
-	} else if (run_state != -1) {
-		_end_state = (Jtag::tapState_t)run_state;
+	if (maximum > 0) {
+		if (!hz || static_cast<double>(clocks) / hz > maximum)
+			throw std::runtime_error("RUNTEST TCK count cannot meet MAXIMUM time");
+		std::cerr << "Warning: RUNTEST MAXIMUM timing cannot be guaranteed over USB" << std::endl;
 	}
+
+	using Clock = std::chrono::steady_clock;
+	using Seconds = std::chrono::duration<double>;
+	_run_state = run_state;
+	_end_state = end_state;
 	_jtag->set_state(_run_state);
-	_jtag->toggleClk(nb_iter);
 	_jtag->flush();
-	if (min_duration > 0)
-	{
-		usleep((useconds_t)(min_duration * 1.0E6));
-	}
+	const auto start = Clock::now();
+	_jtag->toggleClk(clocks);
+	_jtag->flush();
+	if (minimum > 0)
+		std::this_thread::sleep_until(start + Seconds(minimum));
+	if (maximum > 0 && Clock::now() - start > Seconds(maximum))
+		throw std::runtime_error("RUNTEST exceeded MAXIMUM time");
 	_jtag->set_state(_end_state);
-	}
+}
 
 void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 {
