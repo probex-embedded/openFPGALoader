@@ -42,12 +42,14 @@ int AnlogicBitParser::parseHeader()
 	while (std::getline(lineStream, buffer, '\n')) {
 		ret += buffer.size() + 1;
 
+		if (!buffer.empty() && buffer.back() == '\r')
+			buffer.pop_back();
 		if (buffer.empty()) {
 			printInfo("header end");
 			break;
 		}
 
-		if (buffer[0] != '#') {
+		if (buffer.size() < 2 || buffer[0] != '#') {
 			printError("header must start with #\n");
 			return -1;
 		}
@@ -63,7 +65,7 @@ int AnlogicBitParser::parseHeader()
 		}
 	}
 
-	if (_raw_data[ret] != 0x00) {
+	if (size_t(ret) >= _raw_data.size() || _raw_data[ret] != 0x00) {
 		printError("Header must end with 0x00 (binary) bit");
 		ret = -1;
 	}
@@ -79,40 +81,25 @@ int AnlogicBitParser::parse()
 	if ((end_header = parseHeader()) == -1)
 		return EXIT_FAILURE;
 
-	unsigned int pos = end_header;
-	std::vector<std::vector<uint8_t>> blocks;
-	do {
-		uint16_t len = (((uint16_t)_raw_data[pos]) << 8) |
-			(0xff & (uint16_t)_raw_data[pos + 1]);
-
-		pos += 2;
-		if ((len & 7) != 0) {
-			printf("error\n");
-			return EXIT_FAILURE;
-		}
-		len >>= 3;
-		if ((pos + len) > _raw_data.size()) {
-			printf("error\n");
-			return EXIT_FAILURE;
-		}
-
-		std::vector<uint8_t> block = std::vector<uint8_t>(_raw_data.begin() + pos,
-			_raw_data.begin() + pos + len);
-		blocks.push_back(block);
-
-		pos += len;
-	} while (pos < _raw_data.size());
-
-
+	size_t pos = end_header;
 	_bit_data.clear();
-	for (auto it = blocks.begin(); it != blocks.end(); it++) {
-		for (size_t xpos = 0; xpos < it->size(); xpos++) {
-			if (_reverseOrder == true)
-				_bit_data.push_back(reverseByte(((*it)[xpos])));
-			else
-				_bit_data.push_back((*it)[xpos]);
+	while (pos < _raw_data.size()) {
+		if (_raw_data.size() - pos < 2)
+			return EXIT_FAILURE;
+		const unsigned bits = (unsigned(uint8_t(_raw_data[pos])) << 8) |
+			uint8_t(_raw_data[pos + 1]);
+		const unsigned len = bits / 8;
+		pos += 2;
+		if ((bits & 7) || len > _raw_data.size() - pos)
+			return EXIT_FAILURE;
+		const size_t end = pos + len;
+		for (; pos < end; ++pos) {
+			const auto byte = uint8_t(_raw_data[pos]);
+			_bit_data.push_back(_reverseOrder ? reverseByte(byte) : byte);
 		}
 	}
+	if (_bit_data.empty())
+		return EXIT_FAILURE;
 	_bit_length = _bit_data.size() * 8;
 
 	return 0;

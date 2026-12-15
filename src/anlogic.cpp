@@ -5,7 +5,9 @@
 
 #include <string.h>
 
+#include <charconv>
 #include <stdexcept>
+#include <vector>
 
 #include "anlogic.hpp"
 #include "anlogicBitParser.hpp"
@@ -18,6 +20,7 @@
 #define REFRESH      0x01
 #define IDCODE       0x06
 #define JTAG_PROGRAM 0x30
+#define READ_STATUS  0x20
 #define SPI_PROGRAM  0x39
 #define CFG_IN       0x3b
 #define JTAG_START   0x3d
@@ -75,11 +78,40 @@ void Anlogic::program(unsigned int offset, bool unprotect_flash)
 	if (_verbose)
 		bit.displayHeader();
 
+	const bool ef2m45 = _jtag->get_target_device_id() == 0x00004c37;
+	if (ef2m45 && (bit.getHeaderVal("Architecture") != "ef2_4" ||
+			bit.getHeaderVal("Package").compare(0, 6, "EF2M45") != 0))
+		throw std::runtime_error("Anlogic EF2M45 requires an EF2M45 TD bitstream");
+
 	const uint8_t *data = bit.getData();
 	int len = bit.getLength() / 8;
 
 	if (_mode == Device::SPI_MODE) {
-		if (!FlashInterface::write(offset, data, len, unprotect_flash))
+		std::vector<uint8_t> boot_image;
+		if (ef2m45) {
+			const auto feature = bit.getHeaderVal("Feature code");
+			if (feature.size() != 36)
+				throw std::runtime_error("Anlogic EF2M45: invalid TD Feature code");
+			constexpr unsigned feature_bytes = 16;
+			boot_image.reserve(feature_bytes + len);
+			// TD puts the 16 feature bytes before the payload in SPI boot images.
+			// The final two bytes in the ASCII field are not stored in that prefix.
+			for (size_t i = 0; i < feature.size(); i += 2) {
+				unsigned value = 0;
+				const char *first = feature.data() + i;
+				const auto parsed = std::from_chars(first, first + 2, value, 16);
+				if (parsed.ec != std::errc() || parsed.ptr != first + 2)
+					throw std::runtime_error("Anlogic EF2M45: invalid TD Feature code");
+				if (i < 2 * feature_bytes)
+					boot_image.push_back(static_cast<uint8_t>(value));
+			}
+			boot_image.insert(boot_image.end(), data, data + len);
+			data = boot_image.data();
+			len = boot_image.size();
+		}
+		constexpr uint32_t ef2m45_flash_capacity = 512U << 10;
+		if (!FlashInterface::write(offset, data, len, unprotect_flash, ef2m45,
+				ef2m45 ? ef2m45_flash_capacity : 0))
 			throw std::runtime_error("Anlogic SPI Flash programming or verification failed");
 		return;
 	}
@@ -126,8 +158,22 @@ void Anlogic::program(unsigned int offset, bool unprotect_flash)
 		_jtag->shiftIR(JTAG_START, IRLENGTH);
 		_jtag->toggleClk(15);
 		// Loading device with 'bypass' instruction.
-		_jtag->shiftIR(BYPASS, IRLENGTH);
+		_jtag->shiftIR(ef2m45 ? 0x1f : BYPASS, IRLENGTH);
 		_jtag->toggleClk(1000);
+		if (ef2m45) {
+			uint8_t status[4] = {};
+			_jtag->shiftIR(READ_STATUS, IRLENGTH);
+			_jtag->toggleClk(15);
+			_jtag->shiftDR(nullptr, status, 32);
+			_jtag->toggleClk(15);
+			_jtag->shiftIR(0x1f, IRLENGTH);
+			_jtag->toggleClk(15);
+			_jtag->flush();
+			// Anlogic's EF2M45 TD read-status vector checks bit 26.
+			if (!(status[3] & 0x04))
+				throw std::runtime_error("Anlogic EF2M45 SRAM configuration failed");
+			return;
+		}
 		// ??
 		_jtag->shiftIR(0x31, IRLENGTH);
 		_jtag->toggleClk(100);
@@ -220,8 +266,7 @@ int Anlogic::spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond,
 		uint32_t timeout, bool verbose)
 {
 	uint8_t rx[3];
-	uint8_t tx[3];
-	tx[0] = AnlogicBitParser::reverseByte(cmd);
+	uint8_t tx[3] = {AnlogicBitParser::reverseByte(cmd), 0, 0};
 	uint8_t op = 0x60;
 	uint8_t tmp;
 	uint32_t count = 0;
