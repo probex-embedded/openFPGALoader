@@ -771,7 +771,7 @@ bool Gowin::writeSRAM(const uint8_t *data, int length)
 	progress.done();
 	send_command(0x0a);
 	uint32_t checksum = static_cast<FsParser *>(_fs.get())->checksum();
-	if (is_gw2a) {
+	if (is_gw2a || is_gw5a) {
 		const auto user_code = _fs->getHeaderVal("CheckSum");
 		if (!user_code.empty())
 			checksum = std::stoul(user_code, nullptr, 16);
@@ -881,7 +881,7 @@ bool Gowin::eraseSRAM()
 	bool auto_boot_2nd_fail = (status & (1 << 4)) == (1 << 4);
 	bool is_timeout = (status & (1 << 3)) == (1 << 3);
 	bool bad_cmd = (status & STATUS_BAD_COMMAND) == STATUS_BAD_COMMAND;
-	uint8_t loop = 0;
+	unsigned attempts = 0;
 	bool must_loop = is_gw5a;
 	if (is_gw5a && (is_timeout || auto_boot_2nd_fail || bad_cmd)) {
 		send_command(CONFIG_ENABLE);
@@ -928,9 +928,12 @@ bool Gowin::eraseSRAM()
 		}
 		if (is_gw5a) {
 			uint32_t status_reg = readStatusReg();
-			if ((loop >= 1) && ((status_reg & (1 << 13)) == 0))
+			if (++attempts >= 2 && !(status_reg & STATUS_DONE_FINAL))
 				must_loop = false;
-			loop++;
+			else if (attempts == 8) {
+				printError("FAIL: Arora V DONE stayed asserted after SRAM erase");
+				return false;
+			}
 		}
 
 	} while(must_loop);
@@ -1308,9 +1311,11 @@ int Gowin::spi_wait_gw5a(uint8_t cmd, uint8_t mask, uint8_t cond,
 
 bool Gowin::gw5a_enable_spi()
 {
-	enableCfg();
+	if (!enableCfg())
+		return false;
 	send_command(0x3F);
-	disableCfg();
+	if (!disableCfg())
+		return false;
 	if (_verbose)
 		displayReadReg("toto", readStatusReg());
 

@@ -212,6 +212,9 @@ int FsParser::parse()
 		printWarn("Warning: IDCODE not found\n");
 
 	/* use idcode to determine Count of Address */
+	const auto id = _idcode & 0x0fffffff;
+	const bool arora_v = id == 0x0001081b || id == 0x0001181b || id == 0x0001281b ||
+		id == 0x0001481b || id == 0x0001681b;
 	unsigned nb_line = 0;
 	switch (_idcode) {
 		case 0x0900281b: /* GW1N-1    */
@@ -243,19 +246,11 @@ int FsParser::parse()
 		case 0x0000281b: /* GW2A-55    */
 			nb_line = 2038;
 			break;
-		case 0x0001281b: /* GW5A-25 */
-		case 0x0001681b: /* GW5AT-15 */
-		case 0x0001481b: /* GW5AT-60 */
-		case 0x0001081b: /* GW5AST-138 */
-			/*
-			 * FIXME: Lack of information,
-			 * so just accept everything.
-			 */
-			nb_line = 65535;
-			break;
 		default:
-			printWarn("Warning: Unknown IDCODE");
-			nb_line = 0;
+			if (arora_v)
+				nb_line = 65535; /* Use the declared length for Arora V. */
+			else
+				printWarn("Warning: Unknown IDCODE");
 	}
 
 	/* For configuration data checksum: number of lines can't be higher than
@@ -266,8 +261,7 @@ int FsParser::parse()
 		nb_line = declared_rows;
 
 	// Arora images may encode USERCODE after the configuration rows.
-	const auto id = _idcode & 0x0fffffff;
-	if (id == 0x0000081b || id == 0x0000281b) {
+	if (arora_v || id == 0x0000081b || id == 0x0000281b) {
 		const size_t config_start = size_t(_end_header) + 1;
 		if (config_start > _lstRawData.size() || declared_rows > _lstRawData.size() - config_start) {
 			printError("FsParser: truncated Arora configuration");
@@ -279,6 +273,12 @@ int FsParser::parse()
 				char user_code[9];
 				snprintf(user_code, sizeof(user_code), "%08x", uint32_t(bitToVal(line.c_str() + 32, 32)));
 				_hdr["CheckSum"] = user_code;
+				if (arora_v) {
+					/* Arora V has a different checksum algorithm. The device checks
+					 * the stream during configuration and reports CRC and DONE. */
+					printSuccess("Done");
+					return EXIT_SUCCESS;
+				}
 				break;
 			}
 		}
