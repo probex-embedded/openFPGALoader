@@ -37,6 +37,8 @@ private:
 	void write_page(unsigned page, const Page &data);
 	void configure_sram(const uint8_t *data, unsigned length);
 
+	const uint32_t device_id;
+	const char *const device_name;
 	prog_type_t programming_mode;
 };
 

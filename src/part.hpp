@@ -101,6 +101,7 @@ static std::map <uint32_t, fpga_model> fpga_list = {
 
 	/* Pango Compa, device-version nibble ignored */
 	{0x00419899, {"pango", "compa", "PGC2KG", 10}},
+	{0x00499899, {"pango", "compa", "PGC1KG", 10}},
 
 	/* Xilinx Spartan7 */
 	{0x03622093, {"xilinx", "spartan7", "xc7s6",           6}},

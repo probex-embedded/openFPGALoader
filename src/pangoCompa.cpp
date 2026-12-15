@@ -8,6 +8,7 @@
 
 namespace {
 // Pango UG030004 v1.7, table 8-1 and sections 8.6, 11 and 12.
+constexpr uint32_t pgc1kg_id = 0x00499899;
 constexpr uint32_t pgc2kg_id = 0x00419899;
 constexpr uint32_t id_mask = 0x0fffffff;
 constexpr uint16_t idcode = 0x283, jrst = 0x28a, cfgi = 0x28b, cfgo = 0x28c, jwakeup = 0x28d;
@@ -32,10 +33,11 @@ uint32_t big_word(const uint8_t *data)
 
 PangoCompa::PangoCompa(Jtag *jtag, const std::string &filename, const std::string &type,
 		       prog_type_t mode, bool verify, int8_t verbose):
-	Device(jtag, filename, type, verify, verbose), programming_mode(mode)
+	Device(jtag, filename, type, verify, verbose), device_id(jtag->get_target_device_id()),
+	device_name(device_id == pgc1kg_id ? "PGC1KG" : "PGC2KG"), programming_mode(mode)
 {
-	if (_jtag->get_chain_len() != 1 || _jtag->get_target_device_id() != pgc2kg_id)
-		throw std::runtime_error("PGC2KG programming requires the single-device PGC2KG chain");
+	if (_jtag->get_chain_len() != 1 || (device_id != pgc1kg_id && device_id != pgc2kg_id))
+		throw std::runtime_error("Compa programming requires a single-device PGC1KG or PGC2KG chain");
 }
 
 PangoCompa::~PangoCompa()
@@ -92,7 +94,7 @@ void PangoCompa::wait_us(unsigned usec)
 
 bool PangoCompa::detect_flash()
 {
-	std::cout << "PGC2KG embedded Flash: " << capacity << " bytes, "
+	std::cout << device_name << " embedded Flash: " << capacity << " bytes, "
 		  << page_size << "-byte erase pages" << std::endl;
 	return true;
 }
@@ -101,14 +103,14 @@ void PangoCompa::require_flash_ready()
 {
 	const uint32_t state = status();
 	if ((state & (flash_busy | flash_locked | flash_awake | flash_asleep)) != flash_awake)
-		throw std::runtime_error("PGC2KG embedded Flash is busy, locked, or asleep");
+		throw std::runtime_error(std::string(device_name) + " embedded Flash is busy, locked, or asleep");
 }
 
 void PangoCompa::prepare_flash()
 {
 	const uint32_t state = status();
 	if (state & (flash_busy | flash_locked))
-		throw std::runtime_error("PGC2KG embedded Flash is busy or locked");
+		throw std::runtime_error(std::string(device_name) + " embedded Flash is busy or locked");
 	// Allow initialization to settle, then send the documented wake-up clocks.
 	wait_us(100);
 	instruction(flash_wakeup);
@@ -119,7 +121,8 @@ void PangoCompa::prepare_flash()
 void PangoCompa::address_page(unsigned page)
 {
 	// For PGC2KG, the 24-bit WADR uses Ba=11, Ra=page, Ca=0.
-	const uint32_t address = 0x60000U | (page << 8);
+	const uint32_t bank = device_id == pgc2kg_id ? 0x60000U : 0;
+	const uint32_t address = bank | (page << 8);
 	const uint8_t data[] = {0, uint8_t(address >> 8), uint8_t(address >> 16)};
 	instruction(wadr);
 	_jtag->shiftDR(data, nullptr, 24);
@@ -145,7 +148,7 @@ void PangoCompa::erase_page(unsigned page)
 	reset_tap();
 	const Page erased = read_page(page);
 	if (!std::all_of(erased.begin(), erased.end(), [](uint8_t byte) { return byte == 0xff; }))
-		throw std::runtime_error("PGC2KG erase check failed at page " + std::to_string(page));
+		throw std::runtime_error(std::string(device_name) + " erase check failed at page " + std::to_string(page));
 }
 
 void PangoCompa::write_page(unsigned page, const Page &data)
@@ -161,7 +164,7 @@ void PangoCompa::write_page(unsigned page, const Page &data)
 	wait_us(9400);
 	require_flash_ready();
 	if (_verify && read_page(page) != data)
-		throw std::runtime_error("PGC2KG program verification failed at page " + std::to_string(page));
+		throw std::runtime_error(std::string(device_name) + " program verification failed at page " + std::to_string(page));
 }
 
 void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
@@ -174,15 +177,15 @@ void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
 	if (length % 4 || prefix == 0 || length - prefix < 28 ||
 	    big_word(data + prefix) != 0x01332d94U ||
 	    big_word(data + prefix + 20) != 0xa8400001U ||
-	    (big_word(data + prefix + 24) & id_mask) != pgc2kg_id)
-		throw std::runtime_error("Expected a PGC2KG raw PDS binary with the documented sync and ID");
+	    (big_word(data + prefix + 24) & id_mask) != device_id)
+		throw std::runtime_error(std::string("Expected a ") + device_name + " raw PDS binary with the documented sync and ID");
 
 	reset();
 	bool initialized = false;
 	for (unsigned attempt = 0; attempt < 2000; ++attempt) {
 		const auto capture = instruction(cfgi, true);
 		if ((capture & 3) != 1)
-			throw std::runtime_error("PGC2KG invalid IR capture");
+			throw std::runtime_error(std::string(device_name) + " invalid IR capture");
 		if (capture & (1U << 5)) {
 			initialized = true;
 			break;
@@ -190,7 +193,7 @@ void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
 		wait_us(10);
 	}
 	if (!initialized)
-		throw std::runtime_error("PGC2KG INIT_FLAG_N did not rise");
+		throw std::runtime_error(std::string(device_name) + " INIT_FLAG_N did not rise");
 
 	std::vector<uint8_t> wire(length);
 	std::transform(data, data + length, wire.begin(), ConfigBitstreamParser::reverseByte);
@@ -214,31 +217,31 @@ void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
 	std::transform(reply, reply + 4, reply, ConfigBitstreamParser::reverseByte);
 	const uint32_t state = big_word(reply);
 	if ((state & (config_done | init_complete | configuration_errors)) != (config_done | init_complete))
-		throw std::runtime_error("PGC2KG configuration STATUSR reported incomplete configuration or an error");
+		throw std::runtime_error(std::string(device_name) + " configuration STATUSR reported incomplete configuration or an error");
 	reset_tap();
-	printSuccess("PGC2KG CRAM configuration complete");
+	printSuccess(std::string(device_name) + " CRAM configuration complete");
 }
 
 void PangoCompa::program(unsigned offset, bool unprotect)
 {
 	if (unprotect)
-		throw std::runtime_error("PGC2KG Flash protection changes are unsupported");
+		throw std::runtime_error(std::string(device_name) + " Flash protection changes are unsupported");
 	if (_file_extension != "bin")
-		throw std::runtime_error("PGC2KG requires raw binary input (.bin)");
+		throw std::runtime_error(std::string(device_name) + " requires raw binary input (.bin)");
 	RawParser image(_filename, false);
 	image.parse();
 	const unsigned length = image.getLength() / 8;
 	const uint8_t *data = image.getData();
 	if (length == 0)
-		throw std::runtime_error("PGC2KG empty input image");
+		throw std::runtime_error(std::string(device_name) + " empty input image");
 	if (programming_mode == WR_SRAM) {
 		if (offset != 0)
-			throw std::runtime_error("PGC2KG SRAM configuration starts at offset zero");
+			throw std::runtime_error(std::string(device_name) + " SRAM configuration starts at offset zero");
 		configure_sram(data, length);
 		return;
 	}
 	if (offset >= capacity || length > capacity - offset)
-		throw std::runtime_error("PGC2KG write range exceeds embedded Flash");
+		throw std::runtime_error(std::string(device_name) + " write range exceeds embedded Flash");
 	prepare_flash();
 	for (unsigned pos = 0; pos < length;) {
 		const unsigned address = offset + pos;
@@ -258,7 +261,7 @@ void PangoCompa::program(unsigned offset, bool unprotect)
 bool PangoCompa::dumpFlash(uint32_t offset, uint32_t length)
 {
 	if (offset >= capacity || length == 0 || length > capacity - offset) {
-		printError("PGC2KG read range exceeds embedded Flash");
+		printError(std::string(device_name) + " read range exceeds embedded Flash");
 		return false;
 	}
 	try {
@@ -273,7 +276,7 @@ bool PangoCompa::dumpFlash(uint32_t offset, uint32_t length)
 		}
 		output.close();
 		if (!output)
-			throw std::runtime_error("Could not write PGC2KG readback file");
+			throw std::runtime_error(std::string("Could not write ") + device_name + " readback file");
 		reset_tap();
 		return true;
 	} catch (const std::exception &e) {
@@ -284,7 +287,7 @@ bool PangoCompa::dumpFlash(uint32_t offset, uint32_t length)
 
 bool PangoCompa::protect_flash(uint32_t)
 {
-	printError("PGC2KG Flash protection changes are unsupported");
+	printError(std::string(device_name) + " Flash protection changes are unsupported");
 	return false;
 }
 
@@ -295,6 +298,6 @@ bool PangoCompa::unprotect_flash()
 
 bool PangoCompa::bulk_erase_flash()
 {
-	printError("PGC2KG erase uses an explicit write range");
+	printError(std::string(device_name) + " erase uses an explicit write range");
 	return false;
 }
