@@ -278,8 +278,8 @@ int main(int argc, char **argv)
 
 	if (!args.usb_serial_num.empty()) {
 		if (cable.type != MODE_FTDI_SERIAL && cable.type != MODE_FTDI_BITBANG &&
-			cable.type != MODE_ESP && cable.type != MODE_DIRTYJTAG){
-			printError("Error: usb-serial-num param is for FTDI, esp32s3 and dirtyJtag cables.");
+			cable.type != MODE_ESP && cable.type != MODE_DIRTYJTAG && cable.type != MODE_PROBEX) {
+			printError("Error: usb-serial-num param is for FTDI, esp32s3, dirtyJtag and ProbeX cables.");
 			return EXIT_FAILURE;
 		}
 	}

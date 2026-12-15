@@ -46,6 +46,7 @@ if (NOT WINDOWS_CROSSCOMPILE)
 else()
 	option(ENABLE_CMSISDAP     "enable cmsis DAP interface (requires hidapi)" OFF)
 endif()
+option(ENABLE_PROBEX           "enable HPMicro ProbeX cable (requires libUSB)" ${ENABLE_CABLE_ALL})
 option(ENABLE_DIRTYJTAG        "enable dirtyJtag cable (requires libUSB)"     ${ENABLE_CABLE_ALL})
 option(ENABLE_ESP_USB          "enable ESP32S3 cable (requires libUSB)"       ${ENABLE_CABLE_ALL})
 option(ENABLE_JLINK            "enable JLink cable (requires libUSB)"         ${ENABLE_CABLE_ALL})
@@ -122,11 +123,11 @@ endif(ENABLE_FTDI_BASED_CABLE OR ENABLE_USB_BLASTERI OR ENABLE_XILINX_VIRTUAL_CA
 # Only adds libusb as dependency when a cable need this library
 if (ENABLE_DFU OR ENABLE_ANLOGIC_CABLE OR ENABLE_CH347 OR ENABLE_DIRTYJTAG
 		OR ENABLE_ESP_USB OR ENABLE_JLINK OR ENABLE_GOWIN_GWU2X OR USE_FX2_LL OR ENABLE_USB_SCAN
-		OR ENABLE_CMSISDAP_V2 OR ENABLE_DIGILENT_ADEPT)
+		OR ENABLE_CMSISDAP_V2 OR ENABLE_DIGILENT_ADEPT OR ENABLE_PROBEX)
 	set(USE_LIBUSB ON)
 endif()
 
-if (ENABLE_USB_SCAN OR ENABLE_GOWIN_GWU2X)
+if (ENABLE_USB_SCAN OR ENABLE_GOWIN_GWU2X OR ENABLE_PROBEX)
 	set(USE_LIBUSB_LL ON)
 endif()
 
@@ -546,6 +547,13 @@ if (ENABLE_DIGILENT_ADEPT)
 list(APPEND OPENFPGALOADER_SOURCE  src/digilentAdept.cpp)
 list(APPEND OPENFPGALOADER_HEADERS src/digilentAdept.hpp)
 add_definitions(-DENABLE_DIGILENT_ADEPT)
+endif()
+
+# HPMicro ProbeX
+if (ENABLE_PROBEX)
+list(APPEND OPENFPGALOADER_SOURCE src/probexJtag.cpp)
+list(APPEND OPENFPGALOADER_HEADERS src/probexJtag.hpp)
+add_definitions(-DENABLE_PROBEX=1)
 endif()
 
 # dirtyJtag

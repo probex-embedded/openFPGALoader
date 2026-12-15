@@ -39,6 +39,9 @@
 #ifdef ENABLE_CMSISDAP
 #include "cmsisDAP.hpp"
 #endif
+#ifdef ENABLE_PROBEX
+#include "probexJtag.hpp"
+#endif
 #ifdef ENABLE_DIRTYJTAG
 #include "dirtyJtag.hpp"
 #endif
@@ -144,6 +147,13 @@ Jtag::Jtag(const cable_t &cable,
 #else
 		std::cerr << "Jtag: support for CH347 cable was not enabled at compile time" << std::endl;
 		throw std::exception();
+#endif
+		break;
+	case MODE_PROBEX:
+#ifdef ENABLE_PROBEX
+		_jtag = new ProbeXJtag(clkHZ, verbose, cable, serial);
+#else
+		throw std::runtime_error("ProbeX support was not enabled at compile time");
 #endif
 		break;
 	case MODE_DIRTYJTAG:
