@@ -40,6 +40,7 @@
 #define FLASH_4SE      0x21
 /* read configuration register */
 #define FLASH_RDCR     0x35
+#define AT25FF041A_RDSR3 0x15
 #define MX25L_RDCR     0x15
 /* write function register (at least ISSI) */
 #define FLASH_WRFR     0x42
@@ -84,6 +85,8 @@
 /* Global Block Protection unlock */
 #define FLASH_ULBPR 0x98
 
+constexpr uint32_t at25ff041a_jedec = 0x1f4408;
+
 SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose):
 	_spi(spi), _verbose(verbose), _jedec_id(0),
 	_flash_model(NULL), _unprotect(unprotect), _must_relock(false),
@@ -113,6 +116,9 @@ int SPIFlash::bulk_erase(bool verbose, bool skip_bp_check)
 	uint8_t bp = 0;
     // timeout my be selected on flash size 
 	uint32_t timeout=2000000;
+	if (!skip_bp_check && (_jedec_id >> 8) == at25ff041a_jedec &&
+	    !at25ff041a_unprotected(read_status_reg()))
+		return -1;
 	if (!skip_bp_check) {
 		if (verbose)
 			printInfo("Check Flash Protection: ", false);
@@ -384,6 +390,22 @@ bool SPIFlash::dump(const std::string &filename, const int &base_addr,
 	return true;
 }
 
+bool SPIFlash::at25ff041a_unprotected(uint8_t sr1)
+{
+	uint8_t sr2 = 0, sr3 = 0;
+	if (_spi->spi_put(FLASH_RDCR, NULL, &sr2, 1) != 0 ||
+	    _spi->spi_put(AT25FF041A_RDSR3, NULL, &sr3, 1) != 0) {
+		printError("AT25FF041A: could not read protection registers");
+		return false;
+	}
+	// The generic BP range code cannot interpret CMPRT, BPSIZE or WPS.
+	if ((sr1 & 0x1c) || (sr2 & 0x40) || (sr3 & 0x04)) {
+		printError("AT25FF041A: erase/program requires an unprotected array");
+		return false;
+	}
+	return true;
+}
+
 bool SPIFlash::prepare_flash(const int base_addr, const int len)
 {
 	/* If flash not already detected: do that here */
@@ -418,6 +440,8 @@ bool SPIFlash::prepare_flash(const int base_addr, const int len)
 			return false;
 		}
 		// if device has block protect
+		if ((_jedec_id >> 8) == at25ff041a_jedec)
+			return at25ff041a_unprotected(_status);
 		if (_flash_model->bp_len != 0) {
 			/* compute protected area */
 			int8_t tb = get_tb();
@@ -845,6 +869,10 @@ int SPIFlash::write_disable()
 
 int SPIFlash::disable_protection()
 {
+	if ((_jedec_id >> 8) == at25ff041a_jedec) {
+		printError("AT25FF041A: automatic protection changes are unsupported");
+		return -1;
+	}
 	// nothing to do
 	if (_flash_model && _flash_model->bp_len == 0)
 		return 0;
@@ -874,6 +902,10 @@ int SPIFlash::disable_protection()
  */
 int SPIFlash::enable_protection(uint8_t protect_code)
 {
+	if ((_jedec_id >> 8) == at25ff041a_jedec) {
+		printError("AT25FF041A: automatic protection changes are unsupported");
+		return -1;
+	}
 	// known device but no bp
 	if (_flash_model && _flash_model->bp_len == 0) {
 		printWarn("device has no block protection");

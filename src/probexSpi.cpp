@@ -45,7 +45,7 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	const unsigned min_hz = probexLoad32(&caps[6]);
 	const unsigned max_hz = probexLoad32(&caps[10]);
 	const bool ice40 = use == Use::Ice40;
-	const uint8_t mode = use == Use::Nor || use == Use::GateMate ? 0 : 3;
+	const uint8_t mode = ice40 || use == Use::EfinixT8 || use == Use::EfinixTi60 ? 3 : 0;
 	if (use != Use::Nor && !(caps[4] & 0x08))
 		throw std::runtime_error("ProbeX: SPI configuration GPIO is unavailable");
 	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & (1U << mode)) ||
@@ -61,6 +61,8 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 		throw std::runtime_error("ProbeX: iCE40 configuration requires 1 to 25 MHz");
 	if (use == Use::EfinixT8 && hz > 25000000U)
 		throw std::runtime_error("ProbeX: Trion T8 SPI Passive x1 supports up to 25 MHz");
+	if (use == Use::Slg47910 && hz > 16000000U)
+		throw std::runtime_error("ProbeX: SLG47910 SPI Target configuration supports up to 16 MHz");
 	if (hz < min_hz)
 		throw std::runtime_error("ProbeX: requested SPI clock below the supported minimum");
 	const auto opened = command(spi, {open_config, uint8_t(hz), uint8_t(hz >> 8),
@@ -223,9 +225,42 @@ void ProbeXSpi::configureEfinix(const uint8_t *data, uint32_t length)
 	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
 }
 
+void ProbeXSpi::configureSlg47910(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+
+	// R19US0005EU0251 Figure 26. nSLEEP stays high on the board.
+	command(spi, {config_io, 0}, 3);
+	command(spi, {shift_bytes, begin, 0, 0, 0}, 2);
+	std::this_thread::sleep_for(500us);
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(3ms);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: SLG47910 CONFIG stayed high before download");
+
+	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
+	std::this_thread::sleep_for(3us);
+	command(spi, {shift_bytes, begin, 0, 0, 0}, 2);
+	transfer(nullptr, data, nullptr, length, true);
+
+	const auto deadline = std::chrono::steady_clock::now() + 100ms;
+	do {
+		if (command(spi, {config_io}, 3)[2] == 1) {
+			// Firmware raises CS and releases the bus in the same command.
+			command(spi, {close_spi}, 2);
+			_open = false;
+			return;
+		}
+		std::this_thread::sleep_for(500us);
+	} while (std::chrono::steady_clock::now() < deadline);
+	throw std::runtime_error("ProbeX: SLG47910 CONFIG stayed low after download");
+}
+
 int ProbeXSpi::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len)
 {
 	transfer(&cmd, tx, rx, len);
+	if (cmd == 0xab && len == 0) // Release deep power-down before probing the flash.
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
 	return 0;
 }
 

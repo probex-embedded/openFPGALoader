@@ -157,6 +157,7 @@ class SPIFlash {
 
 	private:
 		bool prepare_flash(const int base_addr, const int len);
+		bool at25ff041a_unprotected(uint8_t sr1);
 
 	public:
 		/*!

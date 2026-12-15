@@ -835,6 +835,26 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			}
 		}
 #endif
+		if (args.board == "slg47910") {
+			try {
+				const auto type = args.file_type.empty() ?
+					args.bit_file.substr(args.bit_file.find_last_of('.') + 1) : args.file_type;
+				if (args.prg_type != Device::WR_SRAM || type != "bin" ||
+				    args.pin_config || args.detect || args.detect_flash || args.enable_quad || args.disable_quad)
+					throw std::runtime_error("ProbeX: SLG47910 requires --write-sram with the MCU .bin image");
+				RawParser bit(args.bit_file, false);
+				if (bit.parse() != EXIT_SUCCESS || bit.getLength() == 0)
+					throw std::runtime_error("ProbeX: invalid or empty SLG47910 MCU bitstream");
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num,
+					      ProbeXSpi::Use::Slg47910);
+				spi.configureSlg47910(bit.getData(), bit.getLength() / 8);
+				printSuccess("SLG47910 configuration complete (CONFIG high)");
+				return EXIT_SUCCESS;
+			} catch (const std::exception &e) {
+				printError(e.what());
+				return EXIT_FAILURE;
+			}
+		}
 		const char *efinix_part = nullptr;
 #ifdef ENABLE_EFINIX_SUPPORT
 		if (args.board == "xyloni_spi")

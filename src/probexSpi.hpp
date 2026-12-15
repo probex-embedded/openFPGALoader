@@ -7,7 +7,7 @@
 
 class ProbeXSpi : public FlashInterface, private ProbeXUsb {
  public:
-	enum class Use { Nor, Ice40, GateMate, EfinixT8, EfinixTi60 };
+	enum class Use { Nor, Ice40, GateMate, EfinixT8, EfinixTi60, Slg47910 };
 
 	ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
 		  Use use = Use::Nor);
@@ -20,6 +20,7 @@ class ProbeXSpi : public FlashInterface, private ProbeXUsb {
 	void configureIce40(const uint8_t *data, uint32_t length);
 	void configureGateMate(const uint8_t *data, uint32_t length);
 	void configureEfinix(const uint8_t *data, uint32_t length);
+	void configureSlg47910(const uint8_t *data, uint32_t length);
 
  private:
 	void transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len,
