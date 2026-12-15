@@ -675,6 +675,10 @@ bool Lattice::program_mem()
 		usleep_ecp3(1000000);
 	}
 	_jtag->go_test_logic_reset();
+	if (_fpga_family == NEXUS_FAMILY) {
+		_jtag->flush();
+		printSuccess("Nexus SRAM status verified");
+	}
 	return true;
 }
 
@@ -1012,6 +1016,10 @@ bool Lattice::post_flash_access()
 		/* bypass */
 		wr_rd(0xff, NULL, 0, NULL, 0);
 		_jtag->go_test_logic_reset();
+		if (_fpga_family == NEXUS_FAMILY && !flash_blank) {
+			_jtag->flush();
+			printSuccess("Nexus boot reload status verified");
+		}
 	}
 	return true;
 }
