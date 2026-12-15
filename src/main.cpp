@@ -6,6 +6,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cctype>
+#include <climits>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -35,6 +38,7 @@
 #include "display.hpp"
 #ifdef ENABLE_EFINIX_SUPPORT
 #include "efinix.hpp"
+#include "efinixHexParser.hpp"
 #endif
 #ifdef USE_LIBFTDI
 #include "ftdispi.hpp"
@@ -730,7 +734,8 @@ int run_xvc_server(const struct arguments &args, const cable_t &cable,
 #endif
 
 #if defined(USE_LIBFTDI) || defined(ENABLE_PROBEX)
-static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, int read_burst)
+static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, int read_burst,
+			    ConfigBitstreamParser *image = nullptr)
 {
 	SPIFlash flash(&spi, args.unprotect_flash, args.verbose);
 	flash.display_status_reg();
@@ -745,13 +750,21 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 		if (!flash.dump(args.bit_file, args.offset, args.file_size, read_burst))
 			return EXIT_FAILURE;
 	} else if (!args.bit_file.empty() || !args.file_type.empty()) {
-		RawParser bit(args.bit_file, false);
-		if (bit.parse() == EXIT_FAILURE)
+		std::unique_ptr<RawParser> raw;
+		if (!image) {
+			raw = std::make_unique<RawParser>(args.bit_file, false);
+			if (raw->parse() == EXIT_FAILURE)
+				return EXIT_FAILURE;
+			image = raw.get();
+		}
+		const auto length = image->getLength() / 8;
+		if (length <= 0 || uint64_t(args.offset) + length > INT_MAX) {
+			printError("Error: invalid direct SPI Flash write range");
 			return EXIT_FAILURE;
-		const auto length = bit.getLength() / 8;
-		if (flash.erase_and_prog(args.offset, bit.getData(), length) != 0)
+		}
+		if (flash.erase_and_prog(args.offset, image->getData(), length) != 0)
 			return EXIT_FAILURE;
-		if (args.verify && !flash.verify(args.offset, bit.getData(), length, read_burst))
+		if (args.verify && !flash.verify(args.offset, image->getData(), length, read_burst))
 			return EXIT_FAILURE;
 	}
 
@@ -818,14 +831,41 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			}
 		}
 #endif
-		if (args.pin_config || (board && (board->manufacturer != "none" || board->reset_pin)) ||
+		const char *efinix_part = nullptr;
+#ifdef ENABLE_EFINIX_SUPPORT
+		if (args.board == "xyloni_spi")
+			efinix_part = "t8f81";
+		else if (args.board == "titanium_ti60_f225")
+			efinix_part = "ti60f225";
+#endif
+		if (args.pin_config || (!efinix_part && board && (board->manufacturer != "none" || board->reset_pin)) ||
 		    args.prg_type == Device::WR_SRAM || args.enable_quad || args.disable_quad) {
 			printError("ProbeX: direct SPI uses fixed pins and a directly accessible single-lane SPI NOR");
 			return EXIT_FAILURE;
 		}
 		try {
+			std::unique_ptr<ConfigBitstreamParser> image;
+#ifdef ENABLE_EFINIX_SUPPORT
+			if (efinix_part && !args.detect && !args.detect_flash && args.prg_type != Device::RD_FLASH &&
+			    (!args.bit_file.empty() || !args.file_type.empty())) {
+				const auto type = args.file_type.empty() ?
+					args.bit_file.substr(args.bit_file.find_last_of('.') + 1) : args.file_type;
+				if (type != "hex")
+					throw std::runtime_error("ProbeX: Efinix SPI Flash requires a SPI Active .hex image");
+				image = std::make_unique<EfinixHexParser>(args.bit_file);
+				if (image->parse() != EXIT_SUCCESS || image->getLength() == 0)
+					throw std::runtime_error("ProbeX: invalid or empty Efinix .hex image");
+				auto device = image->getHeaderVal("device");
+				std::transform(device.begin(), device.end(), device.begin(),
+					       [](unsigned char ch) { return std::tolower(ch); });
+				if (device != efinix_part)
+					throw std::runtime_error("ProbeX: Efinix image device mismatch for " + args.board);
+				if (image->getHeaderVal("mode") != "active")
+					throw std::runtime_error("ProbeX: Efinix SPI Flash requires a SPI Active .hex image");
+			}
+#endif
 			ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num);
-			return direct_spi_flash(args, spi, 64 * 1024);
+			return direct_spi_flash(args, spi, 64 * 1024, image.get());
 		} catch (const std::exception &e) {
 			printError(e.what());
 			return EXIT_FAILURE;

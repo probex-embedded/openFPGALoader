@@ -833,6 +833,23 @@ static std::map <uint32_t, flash_t> flash_list = {
 		.quad_mask = 0,
 		.global_lock = false,
 	}},
+	{0xef6017, {
+		/* Winbond W25Q64JW-IQ/JQ, 1.8 V, 64 Mbit. */
+		.manufacturer = "Winbond",
+		.model = "W25Q64JW",
+		.nr_sector = 128,
+		.sector_erase = true,
+		.subsector_erase = true,
+		.has_extended = false,
+		.tb_otp = false,
+		.tb_offset = (1 << 5),
+		.tb_register = STATR,
+		.bp_len = 3,
+		.bp_offset = {(1 << 2), (1 << 3), (1 << 4), 0},
+		.quad_register = CONFR,
+		.quad_mask = (1 << 1),
+		.global_lock = false,
+	}},
 	{0xef6018, {
 		/* https://www.winbond.com/resource-files/W25Q128JW_RevI%2005262026%20Plus.pdf
 		 * Winbond W25Q128JW-IQ/JQ (1.8V), 128 Mbit / 16 MiB
