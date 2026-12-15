@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <iomanip>
 #include <map>
 #include <iostream>
@@ -145,7 +147,7 @@
 #define ISC_ENABLE_X					0x74
 #define ISC_NOOP						0xff		/* This command is no operation command (NOOP) or null operation. */
 #define LSC_DEVICE_CONTROL  0x7D    /* Multiple commands. Bit 3: configuration reset */
-#define PRELOAD_SAMPLE      0x1C    /* PRELOAD/SAMPLE jtag opcode. Nexus family has Bscan register 362 bits-long => 45.25 => 46 bytes */
+#define PRELOAD_SAMPLE      0x1C    /* PRELOAD/SAMPLE JTAG opcode */
 #define BYPASS              0xFF
 
 #define PUBKEY_LENGTH_BYTES				64			/* length of the public key (MachXO3D) in bytes */
@@ -163,6 +165,7 @@
 
 /* Nexus */
 #define REG_NEXUS_STATUS_BSE_ERR_MASK (0x0f << 24)
+#define REG_NEXUS_STATUS_AUTH_DONE (UINT64_C(1) << 50)
 
 Lattice::Lattice(Jtag *jtag, const std::string filename, const std::string &file_type,
 	Device::prog_type_t prg_type, std::string flash_sector, bool verify, int8_t verbose, bool skip_load_bridge, bool skip_reset):
@@ -292,40 +295,20 @@ bool Lattice::checkStatus(uint64_t val, uint64_t mask)
 	return ((reg & mask) == val) ? true : false;
 }
 
-/* PRELOAD/SAMPLE 0x1C
- * For NEXUS family fpgas, the Bscan register is 362 bits long or
- * 45.25 bytes => 46 bytes
- * For ECP3 family fpgas, the Bscan register is 1077 bits long or
- * 134.62 bytes => 135 bytes
- */
 bool Lattice::preload()
 {
-    uint8_t tx_buf[135];
-    memset(tx_buf, 0xff, 135);
-    int tx_len;
-    int tx_bit_len;
-	switch (_fpga_family) {
-		case ECP3_FAMILY:
-			tx_len = 135;
-			tx_bit_len = 1077;
-			break;
-		case NEXUS_FAMILY:
-			tx_len = 46;
-			tx_bit_len = 362;
-			break;
-		default:
-			tx_len = 26;
-			tx_bit_len = tx_len * 8;
+	if (_fpga_family == NEXUS_FAMILY) {
+		// Shift all ones through the complete boundary register. Its size
+		// depends on the device, but only the final register contents matter.
+		uint8_t ones[512];
+		memset(ones, 0xff, sizeof(ones));
+		_jtag->shiftIR(PRELOAD_SAMPLE, 8, Jtag::RUN_TEST_IDLE);
+		_jtag->shiftDR(ones, NULL, sizeof(ones) * 8, Jtag::RUN_TEST_IDLE);
+	} else {
+		uint8_t ones[135];
+		memset(ones, 0xff, sizeof(ones));
+		wr_rd(PRELOAD_SAMPLE, ones, _fpga_family == ECP3_FAMILY ? 135 : 26, NULL, 0);
 	}
-    if(_fpga_family == NEXUS_FAMILY){
-        uint8_t cmd = PRELOAD_SAMPLE;
-        _jtag->shiftIR(&cmd, NULL, 8, Jtag::RUN_TEST_IDLE);
-        _jtag->shiftDR(tx_buf, NULL, tx_bit_len,
-            Jtag::RUN_TEST_IDLE);
-    } else {
-        wr_rd(PRELOAD_SAMPLE, tx_buf, tx_len, NULL, 0);
-    }
-
 	return true;
 }
 
@@ -353,7 +336,9 @@ bool Lattice::program_mem()
 
 	/* read ID Code 0xE0 and compare to bitstream */
 	uint32_t bit_idcode = std::stoul(_bit.getHeaderVal("idcode").c_str(), NULL, 16);
-	uint32_t idcode = idCode();
+	const bool nexus = _fpga_family == NEXUS_FAMILY;
+	const bool encrypted = nexus && _bit.encrypted();
+	uint32_t idcode = encrypted ? _jtag->get_target_device_id() : idCode();
 	if (idcode != bit_idcode) {
 		char mess[256];
 		snprintf(mess, 256, "mismatch between target's idcode and bitstream idcode\n"
@@ -367,13 +352,6 @@ bool Lattice::program_mem()
 		displayReadReg(readStatusReg());
 	}
 
-	/* The command code 0x1C is not listed in the manual?
-	 * PRELOAD/SAMPLE 0x1C
-	 * For NEXUS family fpgas, the Bscan register is 362 bits long or
-	 * 45.25 bytes => 46 bytes
-	 * For ECP3 family fpgas, the Bscan register is 1077 bits long or
-	 * 134.62 bytes => 135 bytes
-	 */
 	preload();
 
 	/* LSC_REFRESH 0x79 -- "Equivalent to toggle PROGRAMN pin"
@@ -529,7 +507,6 @@ bool Lattice::program_mem()
 		_jtag->toggleClk(2);
 	}
 
-	const bool nexus = _fpga_family == NEXUS_FAMILY;
 	// Fill both queued Raw JTAG USB transfers on MachXO2 and Nexus.
 	uint8_t tmp[8192];
 	int size = (_fpga_family == MACHXO2_FAMILY || nexus)
@@ -553,10 +530,14 @@ bool Lattice::program_mem()
 	}
 
 	// Nexus must leave BITSTREAM_BURST before entering Run-Test/Idle.
-	if (nexus)
+	if (nexus) {
 		_jtag->shiftIR(READ_STATUS_REGISTER, 8, Jtag::RUN_TEST_IDLE);
-	else
+		_jtag->flush();
+		// FPGA-TN-02099 specifies wall-clock time independent of TCK.
+		std::this_thread::sleep_for(std::chrono::microseconds(encrypted ? 102060 : 60));
+	} else {
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
+	}
 
 	if (_fpga_family == ECP3_FAMILY) {
 		_jtag->toggleClk(256, 1);
@@ -573,10 +554,11 @@ bool Lattice::program_mem()
 		}
 		progress.done();
 	} else {
-		_jtag->toggleClk(1000);
+		if (!nexus)
+			_jtag->toggleClk(1000);
 
-		uint32_t status_mask;
-		uint32_t status_val = 0;
+		uint64_t status_mask;
+		uint64_t status_val = 0;
 		if (_fpga_family == MACHXO3D_FAMILY)
 			status_mask = REG_STATUS_MACHXO3D_CNF_CHK_MASK;
 		else if (_fpga_family == MACHXO2_FAMILY) {
@@ -588,6 +570,10 @@ bool Lattice::program_mem()
 			status_val = REG_STATUS_DONE;
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
 				| REG_NEXUS_STATUS_BSE_ERR_MASK;
+			if (encrypted) {
+				status_mask |= REG_NEXUS_STATUS_AUTH_DONE;
+				status_val |= REG_NEXUS_STATUS_AUTH_DONE;
+			}
 		}
 		else
 			status_mask = REG_STATUS_CNF_CHK_MASK;
@@ -604,15 +590,15 @@ bool Lattice::program_mem()
 			return false;
 		}
 
-		/* bypass */
-		wr_rd(0xff, NULL, 0, NULL, 0);
+		if (!nexus)
+			wr_rd(BYPASS, NULL, 0, NULL, 0);
 	}
 
 	if (_verbose)
 		printf("userCode: %08x\n", userCode());
 
-	/* bypass */
-	wr_rd(0xff, NULL, 0, NULL, 0);
+	if (!nexus)
+		wr_rd(BYPASS, NULL, 0, NULL, 0);
 	/* disable configuration mode */
 	printInfo("Disable configuration: ", false);
 	if (!DisableISC()) {
@@ -976,28 +962,15 @@ bool Lattice::clearSRAM()
 {
 	uint32_t erase_op;
 
-	/* PRELOAD/SAMPLE 0x1C
-	 * For NEXUS family fpgas, the Bscan register is 362 bits long or
-	 * 45.25 bytes => 46 bytes
-	 */
-	uint8_t tx_buf[46];
-	memset(tx_buf, 0xff, 46);
-	int tx_len;
-	int tx_bit_len;
-	if(_fpga_family == NEXUS_FAMILY){
-		tx_len = 46;
-		tx_bit_len = 362;
-		uint8_t cmd = PRELOAD_SAMPLE;
-		_jtag->shiftIR(&cmd, NULL, 8, Jtag::RUN_TEST_IDLE);
-		_jtag->shiftDR(tx_buf, NULL, tx_bit_len,
-			Jtag::RUN_TEST_IDLE);
+	if (_fpga_family == NEXUS_FAMILY) {
+		preload();
 		wr_rd(REFRESH, NULL, 0, NULL, 0);
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 		_jtag->toggleClk(2);
 	} else {
-		tx_len = 26;
-		tx_bit_len = 26 * 8;
-		wr_rd(PRELOAD_SAMPLE, tx_buf, tx_len, NULL, 0);
+		uint8_t ones[26];
+		memset(ones, 0xff, sizeof(ones));
+		wr_rd(PRELOAD_SAMPLE, ones, sizeof(ones), NULL, 0);
 
 		wr_rd(BYPASS, NULL, 0, NULL, 0);
 	}
@@ -1041,7 +1014,7 @@ bool Lattice::program_extFlash(unsigned int offset, bool unprotect_flash)
 			_bit = new McsParser(_filename, true, _verbose);
 		else if (_file_extension == "bit")
 			_bit = new LatticeBitParser(_filename, false,
-				_fpga_family==ECP3_FAMILY, _verbose);
+				_fpga_family == ECP3_FAMILY, _verbose, _fpga_family == NEXUS_FAMILY);
 		else
 			_bit = new RawParser(_filename, false);
 		printSuccess("DONE");
@@ -1065,7 +1038,9 @@ bool Lattice::program_extFlash(unsigned int offset, bool unprotect_flash)
 
 	if (_file_extension == "bit") {
 		uint32_t bit_idcode = std::stoul(_bit->getHeaderVal("idcode").c_str(), NULL, 16);
-		uint32_t idcode = idCode();
+		const bool encrypted = _fpga_family == NEXUS_FAMILY &&
+			static_cast<LatticeBitParser *>(_bit)->encrypted();
+		uint32_t idcode = encrypted ? _jtag->get_target_device_id() : idCode();
 		if (idcode != bit_idcode) {
 			char mess[256];
 			snprintf(mess, 256, "mismatch between target's idcode and bitstream idcode\n"

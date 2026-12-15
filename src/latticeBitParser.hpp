@@ -16,9 +16,10 @@
 class LatticeBitParser: public ConfigBitstreamParser {
 	public:
 		LatticeBitParser(const std::string &filename, bool machxo2, bool ecp3,
-			bool verbose = false);
+			bool verbose = false, bool nexus_flash = false);
 		~LatticeBitParser();
 		int parse() override;
+		bool encrypted() const {return _encrypted;}
 
 		/*!
 		 * \brief return configuration data with structure similar to jedec
@@ -38,6 +39,8 @@ class LatticeBitParser: public ConfigBitstreamParser {
 		size_t _endHeader;
 		bool _is_machXO2;
 		bool _is_ecp3;
+		bool _nexus_flash;
+		bool _encrypted = false;
 		/* data storage for machXO2 */
 		std::vector<std::string> _bit_array;
 };

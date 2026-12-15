@@ -21,9 +21,9 @@
 
 
 LatticeBitParser::LatticeBitParser(const std::string &filename, bool machxo2, bool ecp3,
-	bool verbose):
+	bool verbose, bool nexus_flash):
 	ConfigBitstreamParser(filename, ConfigBitstreamParser::BIN_MODE, verbose),
-	_endHeader(0), _is_machXO2(machxo2), _is_ecp3(ecp3)
+	_endHeader(0), _is_machXO2(machxo2), _is_ecp3(ecp3), _nexus_flash(nexus_flash)
 {}
 
 LatticeBitParser::~LatticeBitParser()
@@ -101,7 +101,7 @@ int LatticeBitParser::parseHeader()
 
 	//0xbe is the key for encrypted bitstreams in Nexus fpgas
 	const uint8_t enc_key = static_cast<uint8_t>(_raw_data[pos - 1]);
-	if (enc_key != 0xbd && enc_key != 0xbf && enc_key != 0xbe) {
+	if (enc_key != 0xbd && enc_key != 0xbf && enc_key != 0xbe && enc_key != 0xbc) {
 		printError("Wrong preamble key");
 		return EXIT_FAILURE;
 	}
@@ -146,15 +146,18 @@ int LatticeBitParser::parse()
 		printError("LatticeBitParser: truncated preamble");
 		return EXIT_FAILURE;
 	}
-	uint32_t preamble = (*(uint32_t *)&_raw_data[_endHeader + 1]);
-	//0xb3beffff is the preamble for encrypted bitstreams in Nexus fpgas
-	if ((preamble != 0xb3bdffff) && (preamble != 0xb3bfffff) && (preamble != 0xb3beffff)) {
+	const auto *key = reinterpret_cast<const uint8_t *>(_raw_data.data() + _endHeader + 1);
+	const uint32_t preamble = key[0] | (uint32_t(key[1]) << 8) |
+		(uint32_t(key[2]) << 16) | (uint32_t(key[3]) << 24);
+	if (preamble != 0xb3bdffff && preamble != 0xb3bfffff &&
+			preamble != 0xb3beffff && preamble != 0xb3bcffff) {
 		printError("Error: missing preamble\n");
 		return EXIT_FAILURE;
 	}
 
 	printf("%08x\n", preamble);
-	if (preamble == 0xb3bdffff) {
+	_encrypted = preamble != 0xb3bdffff;
+	if (!_encrypted) {
 		/* extract idcode from configuration data (area starting with 0xE2)
 		 * and check compression when machXO2
 		 */
@@ -170,27 +173,26 @@ int LatticeBitParser::parse()
 			printError("LatticeBitParser: Missing Part in header section");
 			return EXIT_FAILURE;
 		}
-		std::string_view subpart(part_it->second);
-		const size_t pos = subpart.find_last_of('-');
-		if (pos == std::string_view::npos) {
-			printError("LatticeBitParser: invalid Part string");
-			return EXIT_FAILURE;
-		}
-		subpart = subpart.substr(0, pos);
-
+		const std::string_view part(part_it->second);
 		for (const std::pair<const uint32_t, fpga_model> &fpga : fpga_list) {
 			if (fpga.second.manufacturer != "lattice")
 				continue;
 			const std::string_view model = fpga.second.model;
-			if (subpart.compare(0, model.size(), model) == 0) {
+			if (part.compare(0, model.size(), model) == 0 &&
+					(part.size() == model.size() || part[model.size()] == '-')) {
 				_hdr["idcode"] = fmtIdcode(fpga.first);
 				break;
 			}
 		}
 	}
 
-	/* read All data */
-	if (!_is_machXO2) {
+	/* MSPI checks the LSCC signature at the boot image address. */
+	if (_nexus_flash) {
+		if (_raw_data.compare(0, 4, "LSCC") != 0)
+			_raw_data.insert(0, "LSCC");
+		_bit_data.assign(_raw_data.begin(), _raw_data.end());
+		_bit_length = _bit_data.size() * 8;
+	} else if (!_is_machXO2) {
 		/* According to FPGA-TN-02192-3.4
 		 * the Lattice ECP3 must trasnmit at least 128 clock pulses before
 		 * receiving the preamble.
