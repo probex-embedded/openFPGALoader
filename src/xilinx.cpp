@@ -986,7 +986,8 @@ void Xilinx::program_spi(ConfigBitstreamParser * bit, std::string extention,
 		int length = bit->getLength() / 8;
 		if (!FlashInterface::write(offset, data, length, unprotect_flash,
 				_fpga_family == ARTIX_FAMILY || _fpga_family == SPARTAN3_FAMILY ||
-				_fpga_family == SPARTAN6_FAMILY || _fpga_family == KINTEXUS_FAMILY))
+				_fpga_family == SPARTAN6_FAMILY || _fpga_family == KINTEXUS_FAMILY ||
+				_fpga_family == VIRTEXUSP_FAMILY))
 			throw std::runtime_error("SPI flash write failed");
 	}
 }
@@ -1138,6 +1139,9 @@ void Xilinx::program_mem(ConfigBitstreamParser *bitfile)
 		if (!done) {
 			if (_fpga_family == SPARTAN6_FAMILY)
 				throw std::runtime_error("Spartan-6 configuration DONE is low");
+			if (_fpga_family == VIRTEXUSP_FAMILY &&
+				fpga_list.at(_jtag->get_target_device_id()).model == "xcvu9p")
+				throw std::runtime_error("XCVU9P configuration DONE is low");
 			read_register("STAT");
 		}
 	}
