@@ -320,12 +320,26 @@ void SVF_jtag::parse_runtest(std::vector<std::string> const &vstr)
 void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 {
 	if (!vstr[0].compare("FREQUENCY")) {
-		_freq_hz = atof(vstr[1].c_str());
-		if (_verbose) {
-			std::cout << "frequency value " << vstr[1] << " unit " << vstr[2];
-			std::cout << _freq_hz << std::endl;
+		uint32_t limit = _initial_hz;
+		if (vstr.size() > 1) {
+			if (vstr.size() != 3 || vstr[2] != "HZ")
+				throw std::runtime_error("expected FREQUENCY [rate HZ]");
+			size_t consumed = 0;
+			const double rate = std::stod(vstr[1], &consumed);
+			if (vstr[1].find_first_not_of("0123456789.E+-") != std::string::npos ||
+					consumed != vstr[1].size() || rate < 1 ||
+					rate > std::numeric_limits<uint32_t>::max())
+				throw std::runtime_error("invalid SVF frequency");
+			limit = std::min(_initial_hz, static_cast<uint32_t>(rate));
 		}
-		_jtag->setClkFreq(_freq_hz);
+		if (limit == _jtag->getClkFreq())
+			return;
+		// Flush previously queued TCK edges at the old rate.
+		_jtag->flush();
+		if (_jtag->setClkFreq(limit) < 0 || _jtag->getClkFreq() > limit)
+			throw std::runtime_error("adapter cannot meet the SVF frequency limit");
+		if (_verbose)
+			std::cout << "SVF TCK " << _jtag->getClkFreq() << " Hz" << std::endl;
 	} else if (!vstr[0].compare("TRST")) {
 		if (_verbose) std::cout << "trst value : " << vstr[1] << std::endl;
 	} else if (!vstr[0].compare("ENDDR")) {
@@ -422,7 +436,7 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 	}
 }
 
-SVF_jtag::SVF_jtag(Jtag *jtag, bool verbose):_verbose(verbose), _freq_hz(0),
+SVF_jtag::SVF_jtag(Jtag *jtag, bool verbose):_verbose(verbose), _initial_hz(jtag->getClkFreq()),
 	_enddr((Jtag::tapState_t)fsm_state["IDLE"]), _endir((Jtag::tapState_t)fsm_state["IDLE"]),
 	_run_state((Jtag::tapState_t)fsm_state["IDLE"]), _end_state((Jtag::tapState_t)fsm_state["IDLE"])
 

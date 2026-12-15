@@ -57,7 +57,7 @@ class SVF_jtag {
 	Jtag *_jtag;
 	bool _verbose;
 
-	uint32_t _freq_hz;
+	const uint32_t _initial_hz;
 	Jtag::tapState_t _enddr;
 	Jtag::tapState_t _endir;
 	Jtag::tapState_t _run_state;
