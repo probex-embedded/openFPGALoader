@@ -45,7 +45,11 @@ class SPIFlash {
 		bool is_epcs() const { return _epcs; }
 		bool program_range(uint32_t offset, const uint8_t *data, uint32_t len, bool verify, int read_burst);
 		uint32_t capacity_bytes() const { return _flash_model ? _flash_model->nr_sector * 65536U : 0; }
-		uint32_t erase_granularity() const { return _flash_model && _flash_model->subsector_erase ? 4096U : 65536U; }
+		uint32_t erase_granularity() const {
+			if (_fl128_block_size)
+				return _fl128_block_size;
+			return _flash_model && _flash_model->subsector_erase ? 4096U : 65536U;
+		}
 		/* power */
 		virtual void power_up();
 		virtual void power_down();
@@ -168,6 +172,11 @@ class SPIFlash {
 		bool gd25q_unprotected();
 		bool xt25f128_unprotected();
 		bool supports_block_protection();
+		void read_fl128_geometry();
+		int erase_fl128(int base_addr, int size);
+		uint32_t _fl128_block_size = 0;
+		uint32_t _fl128_parameter_begin = 0;
+		uint32_t _fl128_parameter_end = 0;
 
 	public:
 		/*!

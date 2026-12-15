@@ -287,8 +287,30 @@ bool SPIFlash::epcql_status_ok()
 	return false;
 }
 
+int SPIFlash::erase_fl128(int base_addr, int size)
+{
+	const uint32_t mask = _fl128_block_size - 1;
+	const uint32_t begin = uint32_t(base_addr) & ~mask;
+	const uint32_t end = (uint32_t(base_addr) + size + mask) & ~mask;
+	ProgressBar progress("Erasing", end, 50, _verbose < 0);
+	for (uint32_t addr = begin; addr < end;) {
+		const bool parameter = addr >= _fl128_parameter_begin && addr < _fl128_parameter_end;
+		if (write_enable() != 0 || (parameter ? sector_erase(addr) : block64_erase(addr)) != 0 ||
+				_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0, 100000, false) != 0) {
+			progress.fail();
+			return -1;
+		}
+		addr += parameter ? 4096 : _fl128_block_size;
+		progress.display(addr);
+	}
+	progress.done();
+	return 0;
+}
+
 int SPIFlash::sectors_erase(int base_addr, int size)
 {
+	if (_fl128_block_size)
+		return erase_fl128(base_addr, size);
 
 	// check if chip support sector and subsector erase
 	bool subsector_rdy = false, sector_rdy = true;
@@ -525,6 +547,11 @@ bool SPIFlash::prepare_flash(const int base_addr, const int len)
 			printError(e.what());
 			return false;
 		}
+	}
+
+	if (jedec_id() == 0x012018 && !_fl128_block_size) {
+		printError("S25FL127S/S25FL128S: missing or unsupported CFI erase geometry");
+		return false;
 	}
 
 	/* check Block Protect Bits (hide WIP/WEN bits) */
@@ -801,6 +828,46 @@ void SPIFlash::reset()
 	_spi->spi_put(FLASH_RST, NULL, NULL, 0);
 }
 
+void SPIFlash::read_fl128_geometry()
+{
+	_fl128_block_size = _fl128_parameter_begin = _fl128_parameter_end = 0;
+	uint8_t cfi[0x35] = {};
+	if (_spi->spi_put(0x9f, nullptr, cfi, sizeof(cfi)) != 0 ||
+			cfi[0] != 1 || cfi[1] != 0x20 || cfi[2] != 0x18 || cfi[3] != 0x4d ||
+			cfi[0x10] != 'Q' || cfi[0x11] != 'R' || cfi[0x12] != 'Y' || cfi[0x27] != 24)
+		return;
+	const auto word = [&cfi](unsigned i) {
+		return uint32_t(cfi[i]) | (uint32_t(cfi[i + 1]) << 8);
+	};
+	constexpr uint32_t capacity = 16U << 20;
+	const uint32_t first_count = word(0x2d) + 1;
+	const uint32_t first_size = word(0x2f) * 256;
+	if (cfi[4] == 0 && cfi[0x2c] == 1 && first_size == 256 * 1024 &&
+			first_count == capacity / first_size) {
+		_fl128_block_size = first_size;
+		return;
+	}
+	if (cfi[4] != 1 || cfi[0x2c] != 2)
+		return;
+
+	const uint32_t second_count = word(0x31) + 1;
+	const uint32_t second_size = word(0x33) * 256;
+	const bool small_first = first_size == 4096 && second_size == 65536;
+	if (!small_first && (first_size != 65536 || second_size != 4096))
+		return;
+	const uint32_t small_count = small_first ? first_count : second_count;
+	const uint32_t block_count = small_first ? second_count : first_count;
+	const uint32_t small_bytes = small_count * 4096;
+	uint8_t configuration = 0;
+	if ((small_count != 16 && small_count != 32) ||
+			block_count != (capacity - small_bytes) / 65536U ||
+			_spi->spi_put(FLASH_RDCR, nullptr, &configuration, 1) != 0)
+		return;
+	_fl128_block_size = 65536;
+	_fl128_parameter_begin = (configuration & 0x04) ? capacity - small_bytes : 0;
+	_fl128_parameter_end = _fl128_parameter_begin + small_bytes;
+}
+
 void SPIFlash::read_id()
 {
 	if (_epcql1024) {
@@ -851,6 +918,8 @@ void SPIFlash::read_id()
 	auto t = flash_list.find(_jedec_id >> 8);
 	if (t != flash_list.end()) {
 		_flash_model = &(*t).second;
+		if (jedec_id() == 0x012018)
+			read_fl128_geometry();
 		char content[256];
 		snprintf(content, 256, "JEDEC ID: 0x%06x", _jedec_id >> 8);
 		printInfo(content);
