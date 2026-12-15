@@ -9,6 +9,10 @@
 #include <memory>
 #include <string.h>
 
+#ifdef ENABLE_PROBEX
+#include "probexJtag.hpp"
+#endif
+
 #define JTAG_CONFIGURE  0x06
 #define JTAG_SPI_BYPASS 0x05
 #define SLEEP_US 500
@@ -222,6 +226,7 @@ bool CologneChip::dumpFlash(uint32_t base_addr, uint32_t len)
 	prepare_flash_access();
 
 	printInfo("Read Flash ", false);
+	bool dumped = false;
 	try {
 		FlashInterface *bus = this;
 #ifdef USE_LIBFTDI
@@ -229,14 +234,13 @@ bool CologneChip::dumpFlash(uint32_t base_addr, uint32_t len)
 			bus = reinterpret_cast<FlashInterface *>(_spi);
 #endif
 		SPIFlash flash(bus, false, _verbose);
-		flash.dump(_filename, base_addr, len);
+		dumped = flash.dump(_filename, base_addr, len);
 	} catch (std::exception &e) {
 		printError("Fail");
 		printError(std::string(e.what()));
-		return false;
 	}
 
-	return post_flash_access();
+	return post_flash_access() && dumped;
 }
 
 /**
@@ -392,6 +396,16 @@ void CologneChip::programJTAG_sram(const uint8_t *data, int length)
 		_jtag->toggleClk(bits_before, 0);
 	}
 
+#ifdef ENABLE_PROBEX
+	// Let ProbeX split and queue packets from one continuous scan.
+	if (dynamic_cast<ProbeXJtag *>(_jtag->get_ll_class())) {
+		_jtag->shiftDR(data, NULL, length * 8, Jtag::RUN_TEST_IDLE);
+		_jtag->flush();
+		progress.done();
+		return;
+	}
+#endif
+
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 	for (int i = 0; i < length; i += size) {
 		if (length <= i + size) {
@@ -427,7 +441,7 @@ void CologneChip::programJTAG_flash(unsigned int offset, const uint8_t *data,
 	/* hold device in reset for a moment */
 	reset();
 
-	if (!FlashInterface::write(offset, data, length, unprotect_flash))
+	if (!FlashInterface::write(offset, data, length, unprotect_flash, true))
 		throw std::runtime_error("GateMate: SPI Flash programming or verification failed");
 }
 
