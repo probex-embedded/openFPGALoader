@@ -171,7 +171,10 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 			xfer_len = len - rest;  // reduce xfer len
 		uint16_t tt = (xfer_len + 7) >> 3;  // convert to Byte
 		memset(_tms, tms, tt);  // fill tms buffer
-		memcpy(_tditdo, tx_ptr, tt);  // fill tdi buffer
+		if (tx_ptr)
+			memcpy(_tditdo, tx_ptr, tt);
+		else
+			memset(_tditdo, 0, tt);  // Read-only scans shift in zeros.
 		_num_bits = xfer_len;  // set buffer size in bit
 		if (end && xfer_len + rest == len) {  // last sequence: set tms 1
 			_last_tms = 1;
@@ -181,13 +184,14 @@ int XVC_client::writeTDI(const uint8_t *tx, uint8_t *rx, uint32_t len, bool end)
 		if(!ll_write((rx) ? rx_ptr : NULL))  // write
 			throw std::runtime_error("xvc ll_write fails");
 
-		tx_ptr += tt;
+		if (tx_ptr)
+			tx_ptr += tt;
 		if (rx)
 			rx_ptr += tt;
 	}
 	/* Save last tdi state for futur use */
 	const uint32_t last = len - 1;
-	_last_tdi = (tx[last >> 3] >> (last & 0x07)) & 1;
+	_last_tdi = tx ? (tx[last >> 3] >> (last & 0x07)) & 1 : 0;
 
 	return len;
 }
