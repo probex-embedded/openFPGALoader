@@ -84,10 +84,6 @@
 /* Global Block Protection unlock */
 #define FLASH_ULBPR 0x98
 
-/* Micron N25Q with memory > 16MB */
-#define EN4BYTEADDR 0xB7
-#define EX4BYTEADDR 0xE9
-
 SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose):
 	_spi(spi), _verbose(verbose), _jedec_id(0),
 	_flash_model(NULL), _unprotect(unprotect), _must_relock(false),
@@ -104,8 +100,9 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose):
 	 */
 	if (_flash_model && (_jedec_id >> 24) == 0x20 &&
 			_flash_model->nr_sector > 256) {
-		uint8_t fsr;
-		_spi->spi_put(FLASH_RFSR, NULL, &fsr, 1);
+		uint8_t fsr = 0;
+		if (_spi->spi_put(FLASH_RFSR, NULL, &fsr, 1) != 0)
+			throw std::runtime_error("SPIFlash: could not read Micron address mode");
 		_addr_4b_mode = (fsr & 0x01) != 0;
 	}
 }
@@ -170,7 +167,7 @@ int SPIFlash::sector_erase(int addr)
 	uint8_t tx[5];
 	uint32_t len = 0;
 
-	uint8_t cmd = (addr <= 0xffffff) ? FLASH_SE : FLASH_4SE;
+	uint8_t cmd = (!_addr_4b_mode && addr <= 0xffffff) ? FLASH_SE : FLASH_4SE;
 
 	if (cmd == FLASH_4SE)
 		tx[len++] = static_cast<uint8_t>(0xff & (addr >> 24));
@@ -178,9 +175,7 @@ int SPIFlash::sector_erase(int addr)
 	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
 	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
 
-	_spi->spi_put(cmd, tx, NULL, len);
-
-	return 0;
+	return _spi->spi_put(cmd, tx, NULL, len) == 0 ? 0 : -1;
 }
 
 int SPIFlash::block32_erase(int addr)
@@ -188,7 +183,7 @@ int SPIFlash::block32_erase(int addr)
 	uint8_t tx[5];
 	uint32_t len = 0;
 
-	uint8_t cmd = (addr <= 0xffffff) ? FLASH_BE32 : FLASH_4BE32;
+	uint8_t cmd = (!_addr_4b_mode && addr <= 0xffffff) ? FLASH_BE32 : FLASH_4BE32;
 
 	if (cmd == FLASH_4BE32)
 		tx[len++] = static_cast<uint8_t>(0xff & (addr >> 24));
@@ -196,9 +191,7 @@ int SPIFlash::block32_erase(int addr)
 	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
 	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
 
-	_spi->spi_put(cmd, tx, NULL, len);
-
-	return 0;
+	return _spi->spi_put(cmd, tx, NULL, len) == 0 ? 0 : -1;
 }
 
 /* block64 -> sector for micron */
@@ -207,7 +200,7 @@ int SPIFlash::block64_erase(int addr)
 	uint8_t tx[5];
 	uint32_t len = 0;
 
-	uint8_t cmd = (addr <= 0xffffff) ? FLASH_BE64 : FLASH_4BE64;
+	uint8_t cmd = (!_addr_4b_mode && addr <= 0xffffff) ? FLASH_BE64 : FLASH_4BE64;
 
 	if (cmd == FLASH_4BE64)
 		tx[len++] = static_cast<uint8_t>(0xff & (addr >> 24));
@@ -215,9 +208,7 @@ int SPIFlash::block64_erase(int addr)
 	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
 	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
 
-	_spi->spi_put(cmd, tx, NULL, len);
-
-	return 0;
+	return _spi->spi_put(cmd, tx, NULL, len) == 0 ? 0 : -1;
 }
 
 int SPIFlash::sectors_erase(int base_addr, int size)
@@ -249,7 +240,7 @@ int SPIFlash::sectors_erase(int base_addr, int size)
 	printf("start addr: %08x, end_addr: %08x\n", start_addr, end_addr);
 
 	for (int addr = start_addr; addr < end_addr; addr += step) {
-		if (write_enable() == -1) {
+		if (write_enable() != 0) {
 			ret = -1;
 			break;
 		}
@@ -268,7 +259,7 @@ int SPIFlash::sectors_erase(int base_addr, int size)
 		if (ret == -1) {
 			break;
 		}
-		if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 100000, false) == -1) {
+		if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 100000, false) != 0) {
 			ret = -1;
 			break;
 		}
@@ -288,7 +279,7 @@ int SPIFlash::write_page(int addr, const uint8_t *data, int len)
 	uint8_t write_cmd;
 	uint32_t i = 0;
 
-	if (addr <= 0xffffff) {
+	if (!_addr_4b_mode && addr <= 0xffffff) {
 		addr_len = 3;
 		write_cmd = FLASH_PP;
 	} else {
@@ -306,11 +297,12 @@ int SPIFlash::write_page(int addr, const uint8_t *data, int len)
 
 	memcpy(tx+addr_len, data, len);
 
-	if (write_enable() == -1)
+	if (write_enable() != 0)
 		return -1;
 
-	_spi->spi_put(write_cmd, tx, NULL, len+addr_len);
-	return _spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 1000);
+	if (_spi->spi_put(write_cmd, tx, NULL, len + addr_len) != 0)
+		return -1;
+	return _spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 1000) == 0 ? 0 : -1;
 }
 
 int SPIFlash::read(int base_addr, uint8_t *data, int len)
@@ -319,7 +311,8 @@ int SPIFlash::read(int base_addr, uint8_t *data, int len)
 	uint8_t read_cmd;
 	uint32_t i = 0;
 
-	if (base_addr <= 0xffffff) {
+	/* An entire read transaction needs to fit in its address width. */
+	if (!_addr_4b_mode && static_cast<int64_t>(base_addr) + len <= 0x1000000) {
 		addr_len = 3;
 		read_cmd = FLASH_READ;
 	} else {
@@ -356,14 +349,6 @@ bool SPIFlash::dump(const std::string &filename, const int &base_addr,
 	if (rd_burst > 0x100000)
 		rd_burst = 0x100000;
 
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!exit_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to exit 4 Byte Address Mode");
-			return false;
-		}
-	}
-
 	std::string data;
 	data.resize(rd_burst);
 
@@ -396,14 +381,6 @@ bool SPIFlash::dump(const std::string &filename, const int &base_addr,
 
 	fclose(fd);
 
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!enter_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to enter 4 Byte Address Mode");
-			return false;
-		}
-	}
-
 	return true;
 }
 
@@ -415,14 +392,6 @@ bool SPIFlash::prepare_flash(const int base_addr, const int len)
 			read_id();
 		} catch(std::exception &e) {
 			printError(e.what());
-			return false;
-		}
-	}
-
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!exit_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to exit 4 Byte Address Mode");
 			return false;
 		}
 	}
@@ -570,16 +539,6 @@ bool SPIFlash::erase_and_prog(const std::vector<FlashDataSection> &sections, boo
 			display_status_reg(read_status_reg());
 	}
 
-	/* For Micron N25Q re-enter 4Byte addr mode
-	 * when required
-	 */
-	if (_addr_4b_mode) {
-		if (!enter_4Byte_addr_mode()) {
-			printError("SPIFlash: Failed to enter 4Byte Address mode");
-			return false;
-		}
-	}
-
 	return true;
 }
 
@@ -613,15 +572,6 @@ int SPIFlash::erase_and_prog(int base_addr, const uint8_t *data, int len)
 			display_status_reg(read_status_reg());
 	}
 
-	/* For Micron N25Q re-enter 4Byte addr mode
-	 * when required
-	 */
-	if (_addr_4b_mode) {
-		if (!enter_4Byte_addr_mode()) {
-			printError("SPIFlash: Failed to enter 4Byte Address mode");
-			return false;
-		}
-	}
 	return 0;
 }
 
@@ -632,14 +582,6 @@ bool SPIFlash::verify(const int &base_addr, const uint8_t *data,
 		rd_burst = len;
 		if (rd_burst > 65536)
 			rd_burst = 65536;
-	}
-
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!exit_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to exit 4 Byte Address Mode");
-			return false;
-		}
 	}
 
 	printInfo("Verifying write (May take time)");
@@ -670,14 +612,6 @@ bool SPIFlash::verify(const int &base_addr, const uint8_t *data,
 	}
 
 	progress.done();
-
-	/* For Micron N25Q with memory > 16MB */
-	if (_addr_4b_mode) {
-		if (!enter_4Byte_addr_mode()) {
-			printError("SpiFlash: failed to enter 4 Byte Address Mode");
-			return false;
-		}
-	}
 
 	return true;
 }
@@ -1296,21 +1230,5 @@ bool SPIFlash::global_unlock()
 		if (rx2[i] != 0)
 			return false;
 	}
-	return true;
-}
-
-bool SPIFlash::enter_4Byte_addr_mode()
-{
-	if (write_enable() != 0)
-		return false;
-	_spi->spi_put(EN4BYTEADDR, NULL, NULL, 0);
-	return true;
-}
-
-bool SPIFlash::exit_4Byte_addr_mode()
-{
-	if (write_enable() != 0)
-		return false;
-	_spi->spi_put(EX4BYTEADDR, NULL, NULL, 0);
 	return true;
 }

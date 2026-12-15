@@ -752,7 +752,11 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 	} else if (!args.bit_file.empty() || !args.file_type.empty()) {
 		std::unique_ptr<RawParser> raw;
 		if (!image) {
-			raw = std::make_unique<RawParser>(args.bit_file, false);
+			const auto dot = args.bit_file.find_last_of('.');
+			const bool quartus_rpd = args.file_type == "rpd" ||
+				(args.file_type.empty() && dot != std::string::npos &&
+				 args.bit_file.substr(dot + 1) == "rpd");
+			raw = std::make_unique<RawParser>(args.bit_file, quartus_rpd);
 			if (raw->parse() == EXIT_FAILURE)
 				return EXIT_FAILURE;
 			image = raw.get();
