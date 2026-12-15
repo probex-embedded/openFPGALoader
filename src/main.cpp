@@ -967,6 +967,7 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			bool logos2;
 		} pango_profiles[] = {
 			{"pgl22g_mbg324_sspi", "PGL22G-MBG324", "Logos-PGL22G-", "-MBG324", 0x00303899U, false},
+			{"pg2l25h_mbg325_serial", "PG2L25H-MBG325", "Logos2-PG2L25H-", "-MBG325", 0x00600899U, true},
 			{"pg2l50h_fbg484_serial", "PG2L50H-FBG484", "Logos2-PG2L50H-", "-FBG484", 0x00601899U, true},
 			{"pg2l100h_fbg676_serial", "PG2L100H-FBG676", "Logos2-PG2L100H-", "-FBG676", 0x00602899U, true},
 			{"pg2l200h_fbb676_serial", "PG2L200H-FBB676", "Logos2-PG2L200H-", "-FBB676", 0x00603899U, true},
