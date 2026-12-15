@@ -551,8 +551,8 @@ endif()
 
 # HPMicro ProbeX
 if (ENABLE_PROBEX)
-list(APPEND OPENFPGALOADER_SOURCE src/probexJtag.cpp)
-list(APPEND OPENFPGALOADER_HEADERS src/probexJtag.hpp)
+list(APPEND OPENFPGALOADER_SOURCE src/probexJtag.cpp src/probexUsb.cpp src/probexSpi.cpp)
+list(APPEND OPENFPGALOADER_HEADERS src/probexJtag.hpp src/probexUsb.hpp src/probexSpi.hpp)
 add_definitions(-DENABLE_PROBEX=1)
 endif()
 

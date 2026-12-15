@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "probexSpi.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <stdexcept>
+
+namespace {
+constexpr uint8_t spi = 0x11;
+constexpr uint8_t get_caps = 0x01;
+constexpr uint8_t open_config = 0x02;
+constexpr uint8_t close_spi = 0x03;
+constexpr uint8_t shift_bytes = 0x10;
+constexpr uint8_t begin = 0x01;
+constexpr uint8_t end = 0x02;
+constexpr uint8_t duplex = 0x08;
+constexpr unsigned transfer_header = 4; // V2 body prefix, excluding opcode.
+}
+
+ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial)
+	: ProbeXUsb(verbose, cable, serial)
+{
+	const auto hello = command(0, {1, 2, 2, 0, 0xf4, 0x1f}, 15);
+	if (hello[2] != 2)
+		throw std::runtime_error("ProbeX: USB protocol V2 required");
+	const unsigned request_limit = std::min(max_payload, probexLoad16(&hello[5]));
+
+	send(0, {2}); // ENUM_TUNNELS
+	const auto tunnels = receive(0, 2);
+	if (tunnels[1] || tunnels.size() < 3 || tunnels.size() != 3U + 3U * tunnels[2])
+		throw std::runtime_error("ProbeX: invalid tunnel enumeration");
+	bool available = false;
+	for (size_t i = 3; i < tunnels.size(); i += 3)
+		available |= tunnels[i] == spi && tunnels[i + 1] == 1;
+	if (!available)
+		throw std::runtime_error("ProbeX: firmware does not advertise V2 SPI (0x11)");
+
+	const auto caps = command(spi, {get_caps}, 18);
+	const unsigned min_hz = probexLoad32(&caps[6]);
+	const unsigned max_hz = probexLoad32(&caps[10]);
+	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & 1) ||
+	    (caps[4] & 0x07) != 0x07 || !min_hz || max_hz < min_hz)
+		throw std::runtime_error("ProbeX: invalid SPI capabilities");
+	_max_tx = std::min(request_limit - transfer_header, probexLoad16(&caps[14]));
+	_max_rx = std::min(max_payload, probexLoad16(&caps[16]));
+	if (_max_tx < 2 || _max_rx < 2)
+		throw std::runtime_error("ProbeX: SPI frame limits are too small");
+
+	hz = std::min(hz ? hz : 1000000U, max_hz);
+	if (hz < min_hz)
+		throw std::runtime_error("ProbeX: requested SPI clock below the supported minimum");
+	const auto opened = command(spi, {open_config, uint8_t(hz), uint8_t(hz >> 8),
+					uint8_t(hz >> 16), uint8_t(hz >> 24), 0}, 6);
+	const uint32_t actual_hz = probexLoad32(&opened[2]);
+	if (!actual_hz || actual_hz > hz) {
+		command(spi, {close_spi}, 2);
+		throw std::runtime_error("ProbeX: invalid SPI clock response");
+	}
+	_open = true;
+}
+
+ProbeXSpi::~ProbeXSpi()
+{
+	if (_open && healthy()) {
+		try {
+			command(spi, {close_spi}, 2);
+		} catch (...) {
+			// Preserve the original failure while unwinding.
+		}
+	}
+}
+
+void ProbeXSpi::transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len)
+{
+	if (!_open)
+		throw std::runtime_error("ProbeX: SPI session closed");
+	if (!command_byte && len == 0)
+		return;
+
+	struct OnWire {
+		uint32_t offset;
+		unsigned count;
+		unsigned discard;
+	};
+	std::deque<OnWire> outstanding;
+	uint32_t sent = 0;
+	bool first = true;
+	bool failed = false;
+	unsigned failure_status = 0;
+	const bool write_data = tx != nullptr || rx == nullptr;
+	const bool full_duplex = tx != nullptr && rx != nullptr && len != 0;
+
+	const auto enqueue = [&]() {
+		const unsigned prefix = first && command_byte ? 1 : 0;
+		const unsigned tx_room = write_data ? _max_tx - prefix : len;
+		const unsigned prefix_rx = full_duplex ? prefix : 0;
+		const unsigned rx_room = rx ? _max_rx - prefix_rx : len;
+		const unsigned count = std::min({len - sent, tx_room, rx_room});
+		const unsigned rx_count = rx ? count + prefix_rx : 0;
+		const uint8_t flags = (first ? begin : 0) | (sent + count == len ? end : 0)
+				     | (full_duplex ? duplex : 0);
+		Bytes payload{shift_bytes, flags, 0, uint8_t(rx_count), uint8_t(rx_count >> 8)};
+		if (prefix)
+			payload.push_back(*command_byte);
+		if (tx)
+			payload.insert(payload.end(), tx + sent, tx + sent + count);
+		else if (write_data)
+			payload.insert(payload.end(), count, 0xff);
+		send(spi, payload);
+		outstanding.push_back({sent, rx ? count : 0, prefix_rx});
+		sent += count;
+		first = false;
+	};
+
+	while (!outstanding.empty() || (!failed && (first || sent < len))) {
+		while (!failed && outstanding.size() < request_depth && (first || sent < len))
+			enqueue();
+		const auto chunk = outstanding.front();
+		const auto reply = receive(spi, shift_bytes);
+		outstanding.pop_front();
+		if (reply[1] || reply.size() != 2U + chunk.count + chunk.discard) {
+			if (!failed)
+				failure_status = reply[1];
+			failed = true;
+		} else if (!failed && chunk.count) {
+			std::memcpy(rx + chunk.offset, reply.data() + 2U + chunk.discard, chunk.count);
+		}
+	}
+	if (failed) {
+		// Drain the other queued reply before releasing the shared pads.
+		_open = false;
+		try {
+			command(spi, {close_spi}, 2);
+		} catch (...) {
+			// Keep the first transfer error.
+		}
+		if (failure_status)
+			throw std::runtime_error("ProbeX: SPI transfer failed with status " + std::to_string(failure_status));
+		throw std::runtime_error("ProbeX: invalid SPI transfer response length");
+	}
+}
+
+int ProbeXSpi::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len)
+{
+	transfer(&cmd, tx, rx, len);
+	return 0;
+}
+
+int ProbeXSpi::spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len)
+{
+	transfer(nullptr, tx, rx, len);
+	return 0;
+}
+
+int ProbeXSpi::spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond, uint32_t timeout, bool)
+{
+	for (uint32_t count = 0; count < timeout; ++count) {
+		uint8_t status;
+		spi_put(cmd, nullptr, &status, 1);
+		if ((status & mask) == cond)
+			return 0;
+	}
+	return -ETIME;
+}

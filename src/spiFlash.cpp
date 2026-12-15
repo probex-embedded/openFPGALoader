@@ -336,6 +336,8 @@ int SPIFlash::read(int base_addr, uint8_t *data, int len)
 	tx[i++] = (uint8_t)(0xff & (base_addr >>  8));
 	tx[i++] = (uint8_t)(0xff & (base_addr      ));
 
+	memset(tx + addr_len, 0xff, len);
+
 	int ret = _spi->spi_put(read_cmd, tx, rx, len+addr_len);
 	if (ret == 0)
 		memcpy(data, rx+addr_len, len);

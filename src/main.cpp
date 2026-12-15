@@ -56,6 +56,9 @@
 #include "part.hpp"
 #include "progressBar.hpp"
 #include "spiFlash.hpp"
+#ifdef ENABLE_PROBEX
+#include "probexSpi.hpp"
+#endif
 #include "rawParser.hpp"
 #ifdef ENABLE_USBBLASTER
 #include "usbBlaster.hpp"
@@ -137,7 +140,7 @@ struct arguments {
 int run_xvc_server(const struct arguments &args, const cable_t &cable,
 	const jtag_pins_conf_t *pins_config);
 
-#ifdef USE_LIBFTDI
+#if defined(USE_LIBFTDI) || defined(ENABLE_PROBEX)
 int spi_comm(struct arguments args, const cable_t &cable,
 	const jtag_pins_conf_t *pins_config, target_board_t *board);
 #endif
@@ -304,7 +307,7 @@ int main(int argc, char **argv)
 	/* SPI FLASH direct access */
 	/* ----------------------- */
 	if (args.spi || (board && board->mode == COMM_SPI)) {
-#ifdef USE_LIBFTDI
+#if defined(USE_LIBFTDI) || defined(ENABLE_PROBEX)
 		return spi_comm(args, cable, &pins_config, board);
 #else
 		printError("SPI Flash Direct access: disabled at build time");
@@ -720,10 +723,61 @@ int run_xvc_server(const struct arguments &args, const cable_t &cable,
 }
 #endif
 
-#ifdef USE_LIBFTDI
+#if defined(USE_LIBFTDI) || defined(ENABLE_PROBEX)
+static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, int read_burst)
+{
+	SPIFlash flash(&spi, args.unprotect_flash, args.verbose);
+	flash.display_status_reg();
+	if (args.detect || args.detect_flash)
+		return EXIT_SUCCESS;
+
+	if (args.prg_type == Device::RD_FLASH) {
+		if (args.file_size == 0) {
+			printError("Error: 0 size for dump");
+			return EXIT_FAILURE;
+		}
+		if (!flash.dump(args.bit_file, args.offset, args.file_size, read_burst))
+			return EXIT_FAILURE;
+	} else if (!args.bit_file.empty() || !args.file_type.empty()) {
+		RawParser bit(args.bit_file, false);
+		if (bit.parse() == EXIT_FAILURE)
+			return EXIT_FAILURE;
+		const auto length = bit.getLength() / 8;
+		if (flash.erase_and_prog(args.offset, bit.getData(), length) != 0)
+			return EXIT_FAILURE;
+		if (args.verify && !flash.verify(args.offset, bit.getData(), length, read_burst))
+			return EXIT_FAILURE;
+	}
+
+	if (args.unprotect_flash && args.bit_file.empty() && flash.disable_protection() != 0)
+		return EXIT_FAILURE;
+	if (args.bulk_erase_flash && args.bit_file.empty() && flash.bulk_erase() != 0)
+		return EXIT_FAILURE;
+	if (args.protect_flash && flash.enable_protection(args.protect_flash) != 0)
+		return EXIT_FAILURE;
+	return EXIT_SUCCESS;
+}
+
 int spi_comm(struct arguments args, const cable_t &cable,
 	const jtag_pins_conf_t *pins_config, target_board_t *board)
 {
+#ifdef ENABLE_PROBEX
+	if (cable.type == MODE_PROBEX) {
+		if (args.pin_config || (board && (board->manufacturer != "none" || board->reset_pin)) ||
+		    args.prg_type == Device::WR_SRAM || args.enable_quad || args.disable_quad) {
+			printError("ProbeX: direct SPI uses fixed pins and a directly accessible single-lane SPI NOR");
+			return EXIT_FAILURE;
+		}
+		try {
+			ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num);
+			return direct_spi_flash(args, spi, 64 * 1024);
+		} catch (const std::exception &e) {
+			printError(e.what());
+			return EXIT_FAILURE;
+		}
+	}
+#endif
+#ifdef USE_LIBFTDI
 	/* if no instruction from user -> select flash mode */
 	if (args.prg_type == Device::PRG_NONE)
 		args.prg_type = Device::WR_FLASH;
@@ -822,63 +876,16 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			if (!target->protect_flash(args.protect_flash))
 				spi_ret = EXIT_FAILURE;
 	} else {
-		RawParser *bit = NULL;
 		if (board && board->reset_pin) {
 			spi->gpio_set_output(board->reset_pin, true);
 			spi->gpio_clear(board->reset_pin, true);
 		}
-
-		SPIFlash flash((FlashInterface *)spi, args.unprotect_flash, args.verbose);
-		flash.display_status_reg();
-
-		if (args.prg_type != Device::RD_FLASH &&
-				(!args.bit_file.empty() || !args.file_type.empty())) {
-			printInfo("Open file " + args.bit_file + " ", false);
-			try {
-				bit = new RawParser(args.bit_file, false);
-				printSuccess("DONE");
-			} catch (std::exception &e) {
-				printError("FAIL: unable to open '" + args.bit_file + "': " + std::string(e.what()));
-				delete spi;
-				return EXIT_FAILURE;
-			}
-
-			printInfo("Parse file ", false);
-			if (bit->parse() == EXIT_FAILURE) {
-				printError("FAIL: unable to parse '" + args.bit_file + "'");
-				delete bit;
-				delete spi;
-				return EXIT_FAILURE;
-			} else {
-				printSuccess("DONE");
-			}
-
-			try {
-				flash.erase_and_prog(args.offset, bit->getData(), bit->getLength()/8);
-			} catch (std::exception &e) {
-				printError("FAIL: " + std::string(e.what()));
-			}
-
-			if (args.verify)
-				flash.verify(args.offset, bit->getData(), bit->getLength() / 8);
-
-			delete bit;
-		} else if (args.prg_type == Device::RD_FLASH) {
-			if (args.file_size == 0)
-				printError("Error: 0 size for dump");
-			else
-				flash.dump(args.bit_file, args.offset, args.file_size);
+		try {
+			spi_ret = direct_spi_flash(args, *(FlashInterface *)spi, 0);
+		} catch (const std::exception &e) {
+			printError(e.what());
+			spi_ret = EXIT_FAILURE;
 		}
-
-		if (args.unprotect_flash && args.bit_file.empty())
-			if (!flash.disable_protection())
-				spi_ret = EXIT_FAILURE;
-		if (args.bulk_erase_flash && args.bit_file.empty())
-			if (!flash.bulk_erase())
-				spi_ret = EXIT_FAILURE;
-		if (args.protect_flash)
-			if (!flash.enable_protection(args.protect_flash))
-				spi_ret = EXIT_FAILURE;
 
 		if (board && board->reset_pin)
 			spi->gpio_set(board->reset_pin, true);
@@ -887,6 +894,10 @@ int spi_comm(struct arguments args, const cable_t &cable,
 	delete spi;
 
 	return spi_ret;
+#else
+	printError("SPI Flash Direct access: cable unsupported by this build");
+	return EXIT_FAILURE;
+#endif
 }
 #endif
 
@@ -1036,7 +1047,7 @@ int parse_opt(int argc, char **argv, struct arguments *args,
 				cxxopts::value<bool>(args->skip_load_bridge))
 			("skip-reset", "skip resetting the device when in write-flash mode",
 				cxxopts::value<bool>(args->skip_reset))
-			("spi",   "SPI mode (only for FTDI in serial mode)",
+			("spi",   "Direct SPI mode (FTDI or ProbeX)",
 				cxxopts::value<bool>(args->spi))
 			("unprotect-flash",   "Unprotect flash blocks",
 				cxxopts::value<bool>(args->unprotect_flash))

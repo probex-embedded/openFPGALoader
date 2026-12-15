@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+#ifndef SRC_PROBEXSPI_HPP_
+#define SRC_PROBEXSPI_HPP_
+
+#include "flashInterface.hpp"
+#include "probexUsb.hpp"
+
+class ProbeXSpi : public FlashInterface, private ProbeXUsb {
+ public:
+	ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial);
+	~ProbeXSpi() override;
+
+	int spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len) override;
+	int spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len) override;
+	int spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond, uint32_t timeout, bool verbose = false) override;
+
+ private:
+	void transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len);
+
+	unsigned _max_tx = 0;
+	unsigned _max_rx = 0;
+	bool _open = false;
+};
+
+#endif  // SRC_PROBEXSPI_HPP_
