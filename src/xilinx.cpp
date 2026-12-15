@@ -1036,7 +1036,7 @@ void Xilinx::program_mem(ConfigBitstreamParser *bitfile)
 	ProgressBar progress("Load SRAM", byte_length, 50, _quiet);
 
 	for (int i=0; i < byte_length; i+=burst_len) {
-		if (i + burst_len > byte_length) {
+		if (byte_length - i <= burst_len) {
 			tx_len = (byte_length - i) * 8;
 			/*
 			 * 15: Enter UPDATE-DR state.                 X     1   1
