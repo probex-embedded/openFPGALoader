@@ -7,15 +7,19 @@
 
 class ProbeXSpi : public FlashInterface, private ProbeXUsb {
  public:
-	ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial);
+	ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
+		  bool ice40 = false);
 	~ProbeXSpi() override;
 
 	int spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len) override;
 	int spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len) override;
 	int spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond, uint32_t timeout, bool verbose = false) override;
 
+	void configureIce40(const uint8_t *data, uint32_t length);
+
  private:
-	void transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len);
+	void transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len,
+		      bool hold_selected = false);
 
 	unsigned _max_tx = 0;
 	unsigned _max_rx = 0;

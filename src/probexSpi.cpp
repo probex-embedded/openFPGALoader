@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 constexpr uint8_t spi = 0x11;
@@ -12,13 +14,16 @@ constexpr uint8_t get_caps = 0x01;
 constexpr uint8_t open_config = 0x02;
 constexpr uint8_t close_spi = 0x03;
 constexpr uint8_t shift_bytes = 0x10;
+constexpr uint8_t config_io = 0x11;
 constexpr uint8_t begin = 0x01;
 constexpr uint8_t end = 0x02;
+constexpr uint8_t unselected = 0x04;
 constexpr uint8_t duplex = 0x08;
 constexpr unsigned transfer_header = 4; // V2 body prefix, excluding opcode.
 }
 
-ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial)
+ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
+		     bool ice40)
 	: ProbeXUsb(verbose, cable, serial)
 {
 	const auto hello = command(0, {1, 2, 2, 0, 0xf4, 0x1f}, 15);
@@ -39,7 +44,10 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	const auto caps = command(spi, {get_caps}, 18);
 	const unsigned min_hz = probexLoad32(&caps[6]);
 	const unsigned max_hz = probexLoad32(&caps[10]);
-	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & 1) ||
+	const uint8_t mode = ice40 ? 3 : 0;
+	if (ice40 && !(caps[4] & 0x08))
+		throw std::runtime_error("ProbeX: iCE40 configuration GPIO is unavailable");
+	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & (1U << mode)) ||
 	    (caps[4] & 0x07) != 0x07 || !min_hz || max_hz < min_hz)
 		throw std::runtime_error("ProbeX: invalid SPI capabilities");
 	_max_tx = std::min(request_limit - transfer_header, probexLoad16(&caps[14]));
@@ -48,12 +56,14 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 		throw std::runtime_error("ProbeX: SPI frame limits are too small");
 
 	hz = std::min(hz ? hz : 1000000U, max_hz);
+	if (ice40 && (hz < 1000000U || hz > 25000000U))
+		throw std::runtime_error("ProbeX: iCE40 configuration requires 1 to 25 MHz");
 	if (hz < min_hz)
 		throw std::runtime_error("ProbeX: requested SPI clock below the supported minimum");
 	const auto opened = command(spi, {open_config, uint8_t(hz), uint8_t(hz >> 8),
-					uint8_t(hz >> 16), uint8_t(hz >> 24), 0}, 6);
+					uint8_t(hz >> 16), uint8_t(hz >> 24), mode}, 6);
 	const uint32_t actual_hz = probexLoad32(&opened[2]);
-	if (!actual_hz || actual_hz > hz) {
+	if (!actual_hz || actual_hz > hz || (ice40 && actual_hz < 1000000U)) {
 		command(spi, {close_spi}, 2);
 		throw std::runtime_error("ProbeX: invalid SPI clock response");
 	}
@@ -71,7 +81,8 @@ ProbeXSpi::~ProbeXSpi()
 	}
 }
 
-void ProbeXSpi::transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len)
+void ProbeXSpi::transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len,
+			 bool hold_selected)
 {
 	if (!_open)
 		throw std::runtime_error("ProbeX: SPI session closed");
@@ -98,8 +109,9 @@ void ProbeXSpi::transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t
 		const unsigned rx_room = rx ? _max_rx - prefix_rx : len;
 		const unsigned count = std::min({len - sent, tx_room, rx_room});
 		const unsigned rx_count = rx ? count + prefix_rx : 0;
-		const uint8_t flags = (first ? begin : 0) | (sent + count == len ? end : 0)
-				     | (full_duplex ? duplex : 0);
+		const uint8_t edges = hold_selected ? 0 :
+			(first ? begin : 0) | (sent + count == len ? end : 0);
+		const uint8_t flags = edges | (full_duplex ? duplex : 0);
 		Bytes payload{shift_bytes, flags, 0, uint8_t(rx_count), uint8_t(rx_count >> 8)};
 		if (prefix)
 			payload.push_back(*command_byte);
@@ -139,6 +151,30 @@ void ProbeXSpi::transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t
 			throw std::runtime_error("ProbeX: SPI transfer failed with status " + std::to_string(failure_status));
 		throw std::runtime_error("ProbeX: invalid SPI transfer response length");
 	}
+}
+
+void ProbeXSpi::configureIce40(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+
+	// Lattice FPGA-TN-02001, Appendix A. Sample SPI_SS low at reset release.
+	command(spi, {shift_bytes, begin, 0, 0, 0}, 2);
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(100us);
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(2ms);
+	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
+	command(spi, {shift_bytes, unselected, 0, 0, 0, 0xff}, 2);
+
+	command(spi, {shift_bytes, begin, 0, 0, 0}, 2);
+	transfer(nullptr, data, nullptr, length, true);
+	// This byte-oriented transport rounds 100 and 49 clocks up to 104 and 56.
+	transfer(nullptr, nullptr, nullptr, 13, true);
+	if (command(spi, {config_io}, 3)[2] != 1)
+		throw std::runtime_error("ProbeX: iCE40 CDONE stayed low after 104 clocks");
+
+	transfer(nullptr, nullptr, nullptr, 7, true);
+	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
 }
 
 int ProbeXSpi::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len)

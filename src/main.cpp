@@ -763,6 +763,25 @@ int spi_comm(struct arguments args, const cable_t &cable,
 {
 #ifdef ENABLE_PROBEX
 	if (cable.type == MODE_PROBEX) {
+		if (board && board->manufacturer == "lattice" && board->fpga_part == "ice40" &&
+		    args.prg_type == Device::WR_SRAM) {
+			if (args.pin_config || args.detect || args.detect_flash || args.enable_quad || args.disable_quad) {
+				printError("ProbeX: iCE40 SRAM configuration uses fixed SPI and configuration pins");
+				return EXIT_FAILURE;
+			}
+			try {
+				RawParser bit(args.bit_file, false);
+				if (bit.parse() != EXIT_SUCCESS || bit.getLength() == 0)
+					throw std::runtime_error("ProbeX: cannot read iCE40 bitstream");
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, true);
+				spi.configureIce40(bit.getData(), bit.getLength() / 8);
+				printSuccess("iCE40 configuration complete (CDONE high)");
+				return EXIT_SUCCESS;
+			} catch (const std::exception &e) {
+				printError(e.what());
+				return EXIT_FAILURE;
+			}
+		}
 		if (args.pin_config || (board && (board->manufacturer != "none" || board->reset_pin)) ||
 		    args.prg_type == Device::WR_SRAM || args.enable_quad || args.disable_quad) {
 			printError("ProbeX: direct SPI uses fixed pins and a directly accessible single-lane SPI NOR");
