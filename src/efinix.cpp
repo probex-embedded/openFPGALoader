@@ -62,6 +62,14 @@ Efinix::Efinix(Jtag* jtag, const std::string &filename,
 	/* detect FPGA type (Trion or Titanium) */
 
 	const uint32_t idcode = _jtag->get_target_device_id();
+	if (board_name == "titanium_ti375_c529_jtag") {
+		if ((idcode & 0x0fffffff) != 0x006a0a79 || _jtag->get_chain_len() != 1)
+			throw std::runtime_error("Ti375C529 profile requires a single Ti375 TAP");
+		if (_jtag->getClkFreq() > 6000000)
+			throw std::runtime_error("Ti375C529 JTAG supports up to 6 MHz");
+		if (prg_type == Device::WR_FLASH)
+			throw std::runtime_error("Ti375C529 profile supports JTAG SRAM loading");
+	}
 	if (board_name == "titanium_ti180_j484_jtag" && (idcode & 0x0fffffff) != 0x00690a79)
 		throw std::runtime_error("Ti180J484 profile requires a Ti180 TAP");
 	if (isCheckedTrion()) {
@@ -532,6 +540,15 @@ bool Efinix::programJTAG(const uint8_t *data, const int length)
 	_jtag->shiftIR(IDCODE, _irlen);
 	uint8_t idc[4];
 	_jtag->shiftDR(NULL, idc, 32);
+	if (_device_package == "ti375c529") {
+		const uint32_t returned_id = uint32_t(idc[0]) | (uint32_t(idc[1]) << 8) |
+			(uint32_t(idc[2]) << 16) | (uint32_t(idc[3]) << 24);
+		if ((returned_id & 0x0fffffff) != 0x006a0a79) {
+			printError("Ti375 JTAG IDCODE check failed after ENTERUSER");
+			return false;
+		}
+		printSuccess("Ti375 JTAG transport verified");
+	}
 	printf("%02x%02x%02x%02x\n",
 			idc[0], idc[1], idc[2], idc[3]);
 	return true;
