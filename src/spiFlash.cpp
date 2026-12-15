@@ -791,7 +791,7 @@ void SPIFlash::read_id()
 	if (const uint32_t clock = _spi->epcs_probe_clock();
 			clock && ((rx[0] == 0xff && rx[1] == 0xff && rx[2] == 0xff) ||
 				  (rx[0] == 0 && rx[1] == 0 && rx[2] == 0))) {
-		// The Cyclone IV bridge passes TCK directly to the Flash DCLK.
+		// Probe at or below the EPCS read clock limit.
 		if (clock > 20000000)
 			throw std::runtime_error("EPCS: use --freq 20M or lower for Flash reads");
 		const uint8_t dummy[5] = {};

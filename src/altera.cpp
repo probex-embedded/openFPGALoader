@@ -23,6 +23,10 @@
 #include "pathHelper.hpp"
 #endif
 #include "pofParser.hpp"
+#include "quartusJicParser.hpp"
+#ifdef ENABLE_PROBEX
+#include "probexJtag.hpp"
+#endif
 
 #define IDCODE 6
 #define USER0  0x0C
@@ -132,20 +136,20 @@ void Altera::programMem(RawParser &_bit)
 	/* write */
 	ProgressBar progress("Load SRAM", byte_length, 50, _quiet);
 
-	int xfer_len = 512;
-	int tx_len;
-	Jtag::tapState_t tx_end;
-
-	for (int i=0; i < byte_length; i+=xfer_len) {
-		if (i + xfer_len > byte_length) {  // last packet with some size
-			tx_len = (byte_length - i) * 8;
-			tx_end = Jtag::EXIT1_DR;
-		} else {
-			tx_len = xfer_len * 8;
-			tx_end = Jtag::SHIFT_DR;
+#ifdef ENABLE_PROBEX
+	if (dynamic_cast<ProbeXJtag *>(_jtag->get_ll_class())) {
+		// Keep the target scan continuous while the backend queues USB packets.
+		_jtag->shiftDR(data, nullptr, _bit.getLength(), Jtag::EXIT1_DR);
+	} else
+#endif
+	{
+		constexpr int chunk = 512;
+		for (int offset = 0; offset < byte_length; offset += chunk) {
+			const int length = std::min(chunk, byte_length - offset);
+			const auto end = offset + length == byte_length ? Jtag::EXIT1_DR : Jtag::SHIFT_DR;
+			_jtag->shiftDR(data + offset, nullptr, length * 8, end);
+			progress.display(offset);
 		}
-		_jtag->shiftDR(data+i, NULL, tx_len, tx_end);
-		progress.display(i);
 	}
 	progress.done();
 
@@ -324,74 +328,10 @@ void Altera::program(unsigned int offset, bool unprotect_flash)
 
 void Altera::program_epcs16_jic(bool unprotect_flash)
 {
-	constexpr uint32_t capacity = 2U << 20;
-	RawParser file(_filename, false);
-	file.parse();
-	const auto *data = file.getData();
-	const size_t size = file.getLength() / 8;
-	if (size < 20 || memcmp(data, "JIC", 4) || ARRAY2INT32((data + 4)) != 0)
-		throw std::runtime_error("Invalid Quartus JIC header");
-
-	// Quartus appends the complemented reflected CRC-16 (polynomial 0x1021).
-	uint16_t crc = 0xffff;
-	for (size_t i = 0; i < size - 2; ++i) {
-		crc ^= data[i];
-		for (unsigned bit = 0; bit < 8; ++bit)
-			crc = (crc >> 1) ^ ((crc & 1) ? 0x8408 : 0);
-	}
-	if (uint16_t(~crc) != ARRAY2INT16((data + size - 2)))
-		throw std::runtime_error("Invalid Quartus JIC checksum");
-
-	std::string_view fpga, flash;
-	const uint8_t *payload = nullptr;
-	bool has_checksum_record = false;
-	const uint32_t records = ARRAY2INT32((data + 8));
-	size_t pos = 12;
-	for (uint32_t index = 0; index < records; ++index) {
-		if (size - pos < 6)
-			throw std::runtime_error("Truncated Quartus JIC record header");
-		const uint16_t tag = ARRAY2INT16((data + pos));
-		const uint32_t length = ARRAY2INT32((data + pos + 2));
-		pos += 6;
-		if (length > size - pos)
-			throw std::runtime_error("Truncated Quartus JIC record");
-		const auto *record = data + pos;
-		switch (tag) {
-		case 0x02:
-		case 0x1b: {
-			auto &name = tag == 0x02 ? fpga : flash;
-			if (!name.empty() || length < 2 || record[length - 1] != 0)
-				throw std::runtime_error("Invalid Quartus JIC device record");
-			name = std::string_view(reinterpret_cast<const char *>(record), length - 1);
-			break;
-		}
-		case 0x1c:
-			// Full EPCS16 address-zero image with Quartus's 12-byte page header.
-			if (payload || length != capacity + 12 ||
-					memcmp(record, "\0\0\0\0\0\0\0\0\0\x01\x01\0", 12))
-				throw std::runtime_error("Unsupported Quartus JIC Flash layout");
-			payload = record + 12;
-			break;
-		case 0x01: case 0x03: case 0x1a: case 0x1e:
-			break;
-		case 0x08:
-			if (length != 2 || pos + length != size || index + 1 != records)
-				throw std::runtime_error("Invalid Quartus JIC checksum record");
-			has_checksum_record = true;
-			break;
-		default:
-			throw std::runtime_error("Unsupported Quartus JIC record");
-		}
-		pos += length;
-	}
-	if (pos != size || !payload || !has_checksum_record || fpga != "EP4CE22" || flash != "EPCS16")
-		throw std::runtime_error("Expected a complete EP4CE22/EPCS16 JIC");
-
-	// 0x1c data is in RPD order. The SPI bridge writes MSB first.
-	std::vector<uint8_t> image(capacity);
-	for (uint32_t i = 0; i < capacity; ++i)
-		image[i] = RawParser::reverseByte(payload[i]);
-	if (!FlashInterface::write(0, image.data(), capacity, unprotect_flash, true, capacity))
+	QuartusJicParser image(_filename, QuartusJicParser::Model::Ep4ce22);
+	image.parse();
+	const auto capacity = image.getLength() / 8U;
+	if (!FlashInterface::write(0, image.getData(), capacity, unprotect_flash, true, capacity))
 		throw std::runtime_error("Failed to program EPCS16 JIC");
 }
 

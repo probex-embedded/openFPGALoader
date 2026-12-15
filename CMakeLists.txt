@@ -319,7 +319,7 @@ set(OPENFPGALOADER_HEADERS
 # ===========================
 # Parsers classes
 # ===========================
-list(APPEND OPENFPGALOADER_SOURCE  src/rawParser.cpp)
+list(APPEND OPENFPGALOADER_SOURCE src/rawParser.cpp src/quartusJicParser.cpp)
 list(APPEND OPENFPGALOADER_HEADERS src/rawParser.hpp)
 
 if (${ENABLE_LATTICE_SUPPORT} OR ${ENABLE_XILINX_SUPPORT})

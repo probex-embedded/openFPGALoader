@@ -48,7 +48,7 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	const bool ice40 = use == Use::Ice40;
 	const uint8_t mode = ice40 || use == Use::EfinixTrion25 || use == Use::EfinixT120 ||
 		use == Use::EfinixTi60 ? 3 : 0;
-	if (use != Use::Nor && !(caps[4] & 0x08))
+	if (use != Use::Nor && use != Use::Epcs64 && !(caps[4] & 0x08))
 		throw std::runtime_error("ProbeX: SPI configuration GPIO is unavailable");
 	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & (1U << mode)) ||
 	    (caps[4] & 0x07) != 0x07 || !min_hz || max_hz < min_hz)
@@ -76,6 +76,8 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 		command(spi, {close_spi}, 2);
 		throw std::runtime_error("ProbeX: invalid SPI clock response");
 	}
+	if (use == Use::Epcs64)
+		_epcs_clock = actual_hz;
 	_open = true;
 }
 

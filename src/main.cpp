@@ -66,6 +66,7 @@
 #include "spiFlash.hpp"
 #ifdef ENABLE_PROBEX
 #include "probexSpi.hpp"
+#include "quartusJicParser.hpp"
 #endif
 #include "rawParser.hpp"
 #ifdef ENABLE_USBBLASTER
@@ -144,6 +145,7 @@ struct arguments {
 	std::string read_register;
 	std::string user_flash;
 	bool epcql1024 = false;
+	bool epcs64 = false;
 };
 
 int run_xvc_server(const struct arguments &args, const cable_t &cable,
@@ -289,6 +291,13 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 	cable = select_cable->second;
+	if (args.epcs64 && (!args.spi || cable.type != MODE_PROBEX || board || args.epcql1024 ||
+			args.freq > 20000000 || args.unprotect_flash || args.protect_flash ||
+			args.bulk_erase_flash || args.enable_quad || args.disable_quad ||
+			args.prg_type == Device::WR_SRAM)) {
+		printError("--epcs64 requires -c probex --spi, at most 20 MHz and a Flash operation");
+		return EXIT_FAILURE;
+	}
 	if (args.epcql1024 && (!args.spi || cable.type != MODE_PROBEX || board ||
 			args.freq > 50000000 || args.unprotect_flash || args.protect_flash || args.bulk_erase_flash)) {
 		printError("--epcql1024 requires -c probex --spi, at most 50 MHz and no protection or bulk-erase options");
@@ -774,6 +783,10 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 			    ConfigBitstreamParser *image = nullptr)
 {
 	SPIFlash flash(&spi, args.unprotect_flash, args.verbose, args.epcql1024);
+	if (args.epcs64 && (!flash.is_epcs() || flash.capacity_bytes() != (8U << 20))) {
+		printError("Expected an EPCS64 Flash with silicon ID 0x16");
+		return EXIT_FAILURE;
+	}
 	flash.display_status_reg();
 	if (args.detect || args.detect_flash)
 		return EXIT_SUCCESS;
@@ -816,6 +829,24 @@ int spi_comm(struct arguments args, const cable_t &cable,
 {
 #ifdef ENABLE_PROBEX
 	if (cable.type == MODE_PROBEX) {
+		if (args.epcs64) {
+			try {
+				std::unique_ptr<QuartusJicParser> image;
+				if (!args.detect && !args.detect_flash && args.prg_type != Device::RD_FLASH) {
+					const auto extension = args.file_type.empty() ?
+						args.bit_file.substr(args.bit_file.find_last_of('.') + 1) : args.file_type;
+					if (extension != "jic" || args.offset)
+						throw std::runtime_error("EPCS64 writes require a DE10-Nano .jic at offset zero");
+					image = std::make_unique<QuartusJicParser>(args.bit_file, QuartusJicParser::Model::De10Nano);
+					image->parse();
+				}
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::Epcs64);
+				return direct_spi_flash(args, spi, 64 * 1024, image.get());
+			} catch (const std::exception &error) {
+				printError(error.what());
+				return EXIT_FAILURE;
+			}
+		}
 		if (board && board->manufacturer == "lattice" && board->fpga_part == "ice40" &&
 		    args.prg_type == Device::WR_SRAM) {
 			if (args.pin_config || args.detect || args.detect_flash || args.enable_quad || args.disable_quad) {
@@ -1199,6 +1230,8 @@ int parse_opt(int argc, char **argv, struct arguments *args,
 			("external-flash",
 				"select ext flash for device with internal and external storage",
 				cxxopts::value<bool>(args->external_flash))
+			("epcs64", "use the DE10-Nano EPCS64 Flash with ProbeX SPI",
+				cxxopts::value<bool>(args->epcs64))
 			("epcql1024", "use Altera EPCQL1024 single-lane NOR protocol with ProbeX SPI",
 				cxxopts::value<bool>(args->epcql1024))
 			("file-size",
