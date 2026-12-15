@@ -131,9 +131,9 @@ static const flash_t epcs64_flash = {
 	.quad_register = NONER,
 };
 
-static bool is_w25q512jv(uint32_t jedec)
+static bool is_winbond_dedicated_4b(uint32_t jedec)
 {
-	return jedec == 0xef4020 || jedec == 0xef7020;
+	return jedec == 0xef4019 || jedec == 0xef4020 || jedec == 0xef7020;
 }
 
 static bool is_macronix_dedicated_4b(uint32_t jedec)
@@ -157,7 +157,7 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epc
 	power_up();
 	read_id();
 	// IS25WP256D dedicated commands work in either global address mode.
-	_use_4b_opcodes = jedec_id() == 0x9d7019 || is_w25q512jv(jedec_id()) ||
+	_use_4b_opcodes = jedec_id() == 0x9d7019 || is_winbond_dedicated_4b(jedec_id()) ||
 		is_macronix_dedicated_4b(jedec_id());
 
 	/* A Micron flash larger than 16MB leaves reset in the address mode set
@@ -485,13 +485,14 @@ bool SPIFlash::supports_block_protection()
 		}
 		return true;
 	}
-	if (!is_w25q512jv(jedec_id()))
+	if (!is_winbond_dedicated_4b(jedec_id()))
 		return true;
 	uint8_t sr2 = 0, sr3 = 0;
 	if (_spi->spi_put(FLASH_RDCR, nullptr, &sr2, 1) != 0 ||
 			_spi->spi_put(0x15, nullptr, &sr3, 1) != 0 ||
 			(sr2 & 0x40) || (sr3 & 0x04)) {
-		printError("W25Q512JV: cannot erase or program with CMP or WPS set or unreadable");
+		const char *model = jedec_id() == 0xef4019 ? "W25Q256JV" : "W25Q512JV";
+		printError(std::string(model) + ": cannot erase or program with CMP or WPS set or unreadable");
 		return false;
 	}
 	return true;
@@ -1396,7 +1397,7 @@ std::map<std::string, uint32_t> SPIFlash::bp_to_len(uint8_t bp, uint8_t tb)
 	uint16_t nr_sectors = (1 << (tmp-1));
 	printf("nr_sectors : %d\n", nr_sectors);
 	uint32_t len = nr_sectors * 0x10000;
-	if (is_w25q512jv(jedec_id()) || is_macronix_dedicated_4b(jedec_id()))
+	if (is_winbond_dedicated_4b(jedec_id()) || is_macronix_dedicated_4b(jedec_id()))
 		len = std::min(len, capacity_bytes());
 	if (tb == 1) {
 		protect_area["start"] = 0;
