@@ -163,6 +163,7 @@ class SPIFlash {
 		int address_command(uint8_t &cmd, uint8_t cmd_4byte, uint8_t addr_bytes[4], uint32_t addr, bool four_bytes);
 		bool epcql_status_ok();
 		bool at25ff041a_unprotected(uint8_t sr1);
+		bool gd25q128_unprotected();
 		bool supports_block_protection();
 
 	public:
