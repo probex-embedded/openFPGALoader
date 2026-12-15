@@ -767,6 +767,23 @@ static std::map <uint32_t, flash_t> flash_list = {
 		.quad_mask = (1 << 6),
 		.global_lock = false,
 	}},
+	{0xc84017, {
+		/* https://www.gigadevice.com/product/flash/spi-nor-flash/gd25q64e */
+		.manufacturer = "GigaDevice",
+		.model = "GD25Q64E",
+		.nr_sector = 128,
+		.sector_erase = true,
+		.subsector_erase = true,
+		.has_extended = false,
+		.tb_otp = false,
+		.tb_offset = 0,
+		.tb_register = NONER,
+		.bp_len = 0,  // Handled through SR1.BP[4:0] and SR2.CMP.
+		.bp_offset = {0, 0, 0, 0},
+		.quad_register = CONFR,
+		.quad_mask = (1 << 1),
+		.global_lock = false,
+	}},
 	{0xc84018, {
 		/* https://www.gigadevice.com/product/flash/spi-nor-flash/gd25q128e */
 		.manufacturer = "GigaDevice",
