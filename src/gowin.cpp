@@ -280,11 +280,12 @@ void Gowin::programFlash()
 		length = _fs->getLength();
 	}
 
-	_jtag->setClkFreq(2500000);  // TN653 Table 2-5 for GW1N(R)-6/9.
-	const auto flash_clock = _jtag->getClkFreq();
-	if (is_gw1n9 && (flash_clock < 2375000 || flash_clock > 2625000))
-		printWarn("Gowin GW1N(R)-9 embedded Flash TCK is " + std::to_string(flash_clock) +
-			" Hz, outside the TN653 tolerance of 2.5 MHz ±5%");
+	// UG290 Table 7-9 allows 1.3–30 MHz for GW1N(R)-9(C) eFlash.
+	const auto valid_gw1n9_tck = [](uint32_t hz) { return hz >= 1300000 && hz <= 30000000; };
+	if (!is_gw1n9 || !valid_gw1n9_tck(_jtag->getClkFreq()))
+		_jtag->setClkFreq(2500000);
+	if (is_gw1n9 && !valid_gw1n9_tck(_jtag->getClkFreq()))
+		throw std::runtime_error("GW1N(R)-9 embedded Flash requires TCK from 1.3 to 30 MHz; select --freq 2M");
 
 	send_command(CONFIG_DISABLE);
 	send_command(0);
@@ -629,15 +630,22 @@ bool Gowin::writeFLASH(uint32_t page, const uint8_t *data, int length, bool inve
     for (int i=0, xpage = 0; xpage < nb_xpage; i += (nb_iter * 4), xpage++) {
         send_command(CONFIG_ENABLE);
         send_command(EF_PROGRAM);
-        if ((page + xpage) != 0)
-            _jtag->toggleClk(312);
+        if ((page + xpage) != 0) {
+            if (is_gw1n9)
+                sendClkUs(16);
+            else
+                _jtag->toggleClk(312);
+        }
         addr = (page + xpage) << 6;
         tmp[3] = 0xff&(addr >> 24);
         tmp[2] = 0xff&(addr >> 16);
         tmp[1] = 0xff&(addr >> 8);
         tmp[0] = addr&0xff;
         _jtag->shiftDR(tmp, NULL, 32);
-        _jtag->toggleClk(312);
+        if (is_gw1n9)
+            sendClkUs(16);
+        else
+            _jtag->toggleClk(312);
 
         int xoffset = xpage * 256;  // each page containt 256Bytes
         if (xoffset + 256 > buffer_length)
@@ -664,9 +672,13 @@ bool Gowin::writeFLASH(uint32_t page, const uint8_t *data, int length, bool inve
 
             if (_idcode == 0x0300181b) // TN653 GW1NS-2C Y-page timing.
                 sendClkUs(32);
+            else if (is_gw1n9)
+                sendClkUs(14); // UG290 requires 13–15 us per Y-page.
             else if (!is_gw1n1)
                 _jtag->toggleClk(40);
         }
+        if (is_gw1n9)
+            sendClkUs(6); // UG290 X-page completion time.
         if (is_gw1n1) {
             //usleep(10*2400*2);
             uint8_t tt2[6008/8];
@@ -891,8 +903,7 @@ bool Gowin::eraseFLASH()
 void Gowin::sendClkUs(unsigned us)
 {
 	uint64_t clocks = _jtag->getClkFreq();
-	clocks *= us;
-	clocks /= 1000000;
+	clocks = (clocks * us + 999999) / 1000000;
 	_jtag->toggleClk(clocks);
 }
 
