@@ -154,6 +154,15 @@ void CologneChip::waitCfgDone()
 
 bool CologneChip::prepare_flash_access()
 {
+	// The SPI bus sees TDI directly. An upstream BYPASS bit would corrupt the opcode.
+	if (_jtag && _jtag->get_device_index() != 0) {
+		printError("GateMate JTAG-SPI requires the first TAP on the TDI side");
+		return false;
+	}
+	if (_jtag && _jtag->get_devices_list().size() > 8) {
+		printError("GateMate JTAG-SPI supports at most seven downstream BYPASS TAPs");
+		return false;
+	}
 #ifdef USE_LIBFTDI
 	if (_spi) {
 		_spi->gpio_clear(_rstn_pin | _oen_pin);
@@ -196,7 +205,8 @@ bool CologneChip::post_flash_access()
 bool CologneChip::detect_flash()
 {
 	/* prepare SPI access */
-	prepare_flash_access();
+	if (!prepare_flash_access())
+		return false;
 
 	printInfo("Read Flash ", false);
 	try {
@@ -223,7 +233,8 @@ bool CologneChip::detect_flash()
 bool CologneChip::dumpFlash(uint32_t base_addr, uint32_t len)
 {
 	/* prepare SPI access */
-	prepare_flash_access();
+	if (!prepare_flash_access())
+		return false;
 
 	printInfo("Read Flash ", false);
 	bool dumped = false;
@@ -464,10 +475,10 @@ int CologneChip::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t l
 
 	_jtag->shiftIR(JTAG_SPI_BYPASS, 6, Jtag::SHIFT_DR);
 
-	int drlen = (rx == NULL) ? 8*xfer_len : 8*xfer_len+1;
-	_jtag->read_write(jtx, (rx == NULL) ? NULL : jrx, drlen, false);
-
-	int shift = _jtag->get_devices_list().size();
+	// One bit from the SPI bridge, plus one for every downstream TAP.
+	const int shift = _jtag->get_devices_list().size();
+	jtx[xfer_len] = 0;
+	_jtag->read_write(jtx, rx ? jrx : nullptr, 8 * xfer_len + (rx ? shift : 0), false);
 
 	if (rx != NULL) {
 		for (uint32_t i=0; i < len; i++) {
@@ -496,14 +507,17 @@ int CologneChip::spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len)
 			jtx[i] = ConfigBitstreamParser::reverseByte(tx[i]);
 	}
 
-	_jtag->shiftIR(JTAG_SPI_BYPASS, 6, Jtag::SELECT_DR_SCAN);
-	_jtag->shiftDR(jtx, (rx == NULL)? NULL: jrx, 8*xfer_len+1, Jtag::SELECT_DR_SCAN);
+	_jtag->shiftIR(JTAG_SPI_BYPASS, 6, Jtag::SHIFT_DR);
+	const int shift = _jtag->get_devices_list().size();
+	jtx[xfer_len] = 0;
+	_jtag->read_write(jtx, rx ? jrx : nullptr, 8 * xfer_len + (rx ? shift : 0), false);
+	_jtag->set_state(Jtag::SELECT_DR_SCAN);
 
 	if (rx != NULL) {
 		for (uint32_t i=0; i < len; i++) {
 			uint8_t b0 = ConfigBitstreamParser::reverseByte(jrx[i]);
 			uint8_t b1 = ConfigBitstreamParser::reverseByte(jrx[i+1]);
-			rx[i] = (b0 << 1) | ((b1 >> 7) & 0x01);
+			rx[i] = (b0 << shift) | (b1 >> (8-shift));
 		}
 	}
 	return 0;
