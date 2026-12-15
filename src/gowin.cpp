@@ -662,7 +662,9 @@ bool Gowin::writeFLASH(uint32_t page, const uint8_t *data, int length, bool inve
 
             _jtag->shiftDR(tx, NULL, 32);
 
-            if (!is_gw1n1)
+            if (_idcode == 0x0300181b) // TN653 GW1NS-2C Y-page timing.
+                sendClkUs(32);
+            else if (!is_gw1n1)
                 _jtag->toggleClk(40);
         }
         if (is_gw1n1) {
@@ -821,6 +823,17 @@ bool Gowin::writeSRAM(const uint8_t *data, int length)
 bool Gowin::eraseFLASH()
 {
 	printInfo("Erase FLASH ", false);
+	if (_idcode == 0x0300181b) {
+		// TN653: clock Erase Done in Shift-DR for 110 ms. Keep Flash 1
+		// selected so the separate MCU Flash is left intact.
+		if (!enableCfg())
+			return false;
+		send_command(XFER_DONE);
+		_jtag->set_state(Jtag::SHIFT_DR);
+		sendClkUs(110000);
+		_jtag->set_state(Jtag::RUN_TEST_IDLE);
+		return disableCfg() && !(readStatusReg() & STATUS_CONFIG_ERRORS);
+	}
 	ProgressBar progress("Erasing FLASH", 100, 50, _quiet);
 
 	for (unsigned i = 0; i < 100; ++i) { // 100 attempts?
