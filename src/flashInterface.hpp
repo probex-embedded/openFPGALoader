@@ -52,7 +52,7 @@ class FlashInterface {
 		bool unprotect_flash, bool preserve_neighbors = false, uint32_t required_capacity = 0);
 
 	bool write(const std::vector<FlashDataSection>&sections,
-		bool unprotect_flash, bool full_erase=false);
+		bool unprotect_flash, bool full_erase=false, bool preserve_neighbors=false);
 
 	/*!
 	 * \brief read flash offset byte starting at base_addr and

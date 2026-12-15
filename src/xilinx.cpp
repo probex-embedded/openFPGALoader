@@ -979,7 +979,9 @@ void Xilinx::program_spi(ConfigBitstreamParser * bit, std::string extention,
 		throw std::runtime_error("called with null bitstream");
 	if (extention == "mcs") {
 		McsParser *parser = (McsParser *)bit;
-		if (!FlashInterface::write(parser->getRecords(), unprotect_flash, true))
+		const bool preserve_neighbors = _fpga_family == VIRTEXUSP_FAMILY;
+		if (!FlashInterface::write(parser->getRecords(), unprotect_flash,
+				!preserve_neighbors, preserve_neighbors))
 			throw std::runtime_error("SPI flash write failed");
 	} else {
 		const uint8_t *data = bit->getData();

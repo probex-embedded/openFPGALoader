@@ -188,7 +188,7 @@ bool FlashInterface::bulk_erase_flash()
 }
 
 bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
-		bool unprotect_flash, bool full_erase)
+		bool unprotect_flash, bool full_erase, bool preserve_neighbors)
 {
 	bool ret = true;
 	if (!prepare_flash_access())
@@ -198,11 +198,30 @@ bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 	try {
 		SPIFlash flash(this, unprotect_flash, _spif_verbose);
 		flash.read_status_reg();
-		if (!flash.erase_and_prog(sections, full_erase))
-			ret = false;
-		if (_spif_verify && ret)
-			printInfo("Verify not supported in this mode");
-			//ret = flash.verify(offset, data, len, _spif_rd_burst);
+		if (preserve_neighbors) {
+			restore_flash_access_frequency();
+			const uint32_t capacity = flash.capacity_bytes();
+			uint32_t end = 0;
+			for (const auto &section : sections) {
+				const uint32_t start = section.getStartAddr();
+				if (start < end || start >= capacity || !section.getLength() ||
+						section.getLength() > capacity - start) {
+					throw std::runtime_error("SPI Flash image is unsorted, overlaps, or exceeds capacity");
+				}
+				end = start + section.getLength();
+			}
+			for (const auto &section : sections) {
+				if (!flash.program_range(section.getStartAddr(), section.getRecord().data(),
+						section.getLength(), _spif_verify, _spif_rd_burst)) {
+					ret = false;
+					break;
+				}
+			}
+		} else {
+			ret = flash.erase_and_prog(sections, full_erase);
+			if (_spif_verify && ret)
+				printInfo("Verify not supported in this mode");
+		}
 	} catch (std::exception &e) {
 		printError(e.what());
 		ret = false;
