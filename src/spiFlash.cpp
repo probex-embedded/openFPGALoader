@@ -787,6 +787,7 @@ bool SPIFlash::verify(const int &base_addr, const uint8_t *data,
 	}
 
 	progress.done();
+	printSuccess("SPI Flash readback matched");
 
 	return true;
 }

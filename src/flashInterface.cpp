@@ -3,6 +3,7 @@
  * Copyright (C) 2021 Gwenhael Goavec-Merou <gwenhael.goavec-merou@trabucayre.com>
  */
 
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 
@@ -234,6 +235,16 @@ bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
 		bool unprotect_flash, bool preserve_neighbors, uint32_t required_capacity)
 {
+	if (const char *capacity = std::getenv("OPENFPGALOADER_REQUIRED_NOR_BYTES")) {
+		char *end = nullptr;
+		const auto parsed = std::strtoull(capacity, &end, 10);
+		if (end == capacity || *end != '\0' || parsed == 0 || parsed > UINT32_MAX ||
+				(required_capacity && required_capacity != parsed)) {
+			printError("Invalid board NOR capacity");
+			return false;
+		}
+		required_capacity = static_cast<uint32_t>(parsed);
+	}
 	bool ret = true;
 	if (!prepare_flash_access())
 		return false;
