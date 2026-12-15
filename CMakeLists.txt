@@ -90,7 +90,7 @@ option(ENABLE_VENDORS_ALL         "Enable all vendors support"                  
 option(ENABLE_ALTERA_SUPPORT      "enable Altera FPGAs Support"                            ${ENABLE_VENDORS_ALL})
 option(ENABLE_ANLOGIC_SUPPORT     "enable Anlogic FPGAs Support"                           ${ENABLE_VENDORS_ALL})
 option(ENABLE_COLOGNECHIP_SUPPORT "enable CologneChip FPGAs Support (requires libftdi)"    ${ENABLE_VENDORS_ALL})
-option(ENABLE_EFINIX_SUPPORT      "enable Efinix FPGAs Support (requires libftdi)"         ${ENABLE_VENDORS_ALL})
+option(ENABLE_EFINIX_SUPPORT      "enable Efinix FPGAs Support"         ${ENABLE_VENDORS_ALL})
 option(ENABLE_GOWIN_SUPPORT       "enable Gowin FPGAs Support"                             ${ENABLE_VENDORS_ALL})
 option(ENABLE_ICE40_SUPPORT       "enable Ice40 FPGAs Support (requires libftdi)"          ${ENABLE_VENDORS_ALL})
 option(ENABLE_LATTICE_SUPPORT     "enable Lattice FPGAs Support"                           ${ENABLE_VENDORS_ALL})
@@ -351,6 +351,23 @@ list(APPEND OPENFPGALOADER_HEADERS
 	src/flashInterface.hpp
 )
 
+# Efinix Drivers / Files parsers.
+if (ENABLE_EFINIX_SUPPORT)
+	list(APPEND OPENFPGALOADER_SOURCE
+		src/efinix.cpp
+		src/efinixHexParser.cpp
+	)
+
+	list(APPEND OPENFPGALOADER_HEADERS
+		src/efinix.hpp
+		src/efinixHexParser.hpp
+	)
+	add_definitions(-DENABLE_EFINIX_SUPPORT=1)
+	message("Efinix support enabled")
+else()
+	message("Efinix support disabled")
+endif(ENABLE_EFINIX_SUPPORT)
+
 # FTDI Based cables
 if (${USE_LIBFTDI})
 	add_definitions(-DUSE_LIBFTDI)
@@ -387,23 +404,6 @@ if (${USE_LIBFTDI})
 	else()
 		message("CologneChip support disabled")
 	endif(ENABLE_COLOGNECHIP_SUPPORT)
-
-	# Efinix Drivers / Files parsers.
-	if (ENABLE_EFINIX_SUPPORT)
-		list(APPEND OPENFPGALOADER_SOURCE
-			src/efinix.cpp
-			src/efinixHexParser.cpp
-		)
-
-		list(APPEND OPENFPGALOADER_HEADERS
-			src/efinix.hpp
-			src/efinixHexParser.hpp
-		)
-		add_definitions(-DENABLE_EFINIX_SUPPORT=1)
-		message("Efinix support enabled")
-	else()
-		message("Efinix support disabled")
-	endif(ENABLE_EFINIX_SUPPORT)
 
 	# ICE40 Driver.
 	if (ENABLE_ICE40_SUPPORT)

@@ -10,17 +10,19 @@
 #include <vector>
 
 #include "device.hpp"
-#include "ftdiJtagMPSSE.hpp"
-#include "ftdispi.hpp"
 #include "jtag.hpp"
 #include "flashInterface.hpp"
 
+class FtdiSpi;
+
 class Efinix: public Device, FlashInterface {
 	public:
+#ifdef USE_LIBFTDI
 		Efinix(FtdiSpi *spi, const std::string &filename,
 			const std::string &file_type,
 			uint16_t rst_pin, uint16_t done_pin, uint16_t oe_pin,
 			bool verify, int8_t verbose);
+#endif
 		Efinix(Jtag* jtag, const std::string &filename,
 			const std::string &file_type, Device::prog_type_t prg_type,
 			const std::string &board_name, const std::string &device_package,
@@ -57,13 +59,14 @@ class Efinix: public Device, FlashInterface {
 			UNKNOWN_FAMILY  = 999
 		};
 		void init_common(const Device::prog_type_t &prg_type);
+#ifdef USE_LIBFTDI
 		bool programSPI(unsigned int offset, const uint8_t *data,
 				const int length, const bool unprotect_flash);
+#endif
 		bool programJTAG(const uint8_t *data, const int length);
 		bool post_flash_access() override;
 		bool prepare_flash_access() override;
 		FtdiSpi *_spi;
-		FtdiJtagMPSSE *_ftdi_jtag;
 		uint16_t _rst_pin;
 		uint16_t _done_pin;
 		uint16_t _cs_pin;

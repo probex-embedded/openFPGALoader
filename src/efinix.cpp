@@ -18,8 +18,10 @@
 #include "device.hpp"
 #include "display.hpp"
 #include "efinixHexParser.hpp"
+#ifdef USE_LIBFTDI
 #include "ftdiJtagMPSSE.hpp"
 #include "ftdispi.hpp"
+#endif
 #include "jtag.hpp"
 #include "part.hpp"
 #include "progressBar.hpp"
@@ -29,12 +31,13 @@
 #endif
 #include "spiFlash.hpp"
 
+#ifdef USE_LIBFTDI
 Efinix::Efinix(FtdiSpi* spi, const std::string &filename,
 			const std::string &file_type,
 			uint16_t rst_pin, uint16_t done_pin,
 			uint16_t oe_pin,
 			bool verify, int8_t verbose):
-	Device(NULL, filename, file_type, verify, verbose), _ftdi_jtag(NULL),
+	Device(NULL, filename, file_type, verify, verbose),
 		_rst_pin(rst_pin), _done_pin(done_pin), _cs_pin(0), _oe_pin(oe_pin),
 		_fpga_family(UNKNOWN_FAMILY), _irlen(0), _device_package(""),
 		_spiOverJtagPath("")
@@ -43,18 +46,18 @@ Efinix::Efinix(FtdiSpi* spi, const std::string &filename,
 	init_common(Device::WR_FLASH);
 }
 
+#endif
+
 Efinix::Efinix(Jtag* jtag, const std::string &filename,
 			const std::string &file_type, Device::prog_type_t prg_type,
 			const std::string &board_name, const std::string &device_package,
 			const std::string &spiOverJtagPath, bool verify, int8_t verbose):
 	Device(jtag, filename, file_type, verify, verbose),
-	FlashInterface(filename, verbose, 256, false, false, false),
+	FlashInterface(filename, verbose, 256, verify, false, false),
 	_spi(NULL), _rst_pin(0), _done_pin(0), _cs_pin(0),
 	_oe_pin(0), _fpga_family(UNKNOWN_FAMILY), _irlen(0),
 	_device_package(device_package), _spiOverJtagPath(spiOverJtagPath)
 {
-	_ftdi_jtag = reinterpret_cast<FtdiJtagMPSSE *>(jtag->get_ll_class());
-
 	/* detect FPGA type (Trion or Titanium) */
 
 	const uint32_t idcode = _jtag->get_target_device_id();
@@ -76,54 +79,46 @@ Efinix::Efinix(Jtag* jtag, const std::string &filename,
 	/* get irlen value from model */
 	_irlen = fpga_list[idcode].irlength;
 
-	/* WA: before using JTAG, device must restart with cs low
-	 *     but cs and rst for xyloni are connected to interfaceA (ie SPI)
-	 *     TODO: some boards have cs, reset and done in both interface
-	 */
+#ifdef USE_LIBFTDI
+	// The auxiliary SPI/GPIO interface is available on the board's FTDI cable.
+	auto *ftdi_jtag = dynamic_cast<FtdiJtagMPSSE *>(jtag->get_ll_class());
+	if (ftdi_jtag) {
+		std::string spi_board_name;
+		if (board_name == "xyloni_jtag")
+			spi_board_name = "xyloni_spi";
+		else if (board_name == "trion_t20_bga256_jtag")
+			spi_board_name = "trion_t20_bga256";
+		else if (board_name == "trion_t120_bga576_jtag")
+			spi_board_name = "trion_t120_bga576";
+		else if (board_name == "titanium_ti60_f225_jtag")
+			spi_board_name = "titanium_ti60_f225";
 
-	/* 1: need to find SPI board definition based on JTAG board def */
-	std::string spi_board_name = "";
-	if (board_name == "xyloni_jtag") {
-		spi_board_name = "xyloni_spi";
-	} else if (board_name == "trion_t20_bga256_jtag") {
-		spi_board_name = "trion_t20_bga256";
-	} else if (board_name == "trion_t120_bga576_jtag") {
-		spi_board_name = "trion_t120_bga576";
-	} else if (board_name == "titanium_ti60_f225_jtag") {
-		spi_board_name = "titanium_ti60_f225";
-	} else {
-		init_common(prg_type);
-		return;
+		if (!spi_board_name.empty()) {
+			const auto &board = board_list.at(spi_board_name);
+			auto cable = cable_list.at(board.cable_name);
+			cable.bus_addr = ftdi_jtag->bus_addr();
+			cable.device_addr = ftdi_jtag->device_addr();
+			_cs_pin = board.spi_pins_config.cs_pin;
+			_rst_pin = board.reset_pin;
+			_oe_pin = board.oe_pin;
+			_done_pin = board.done_pin;
+			_spi = new FtdiSpi(cable, board.spi_pins_config, jtag->getClkFreq(), verbose);
+		}
 	}
-
-	/* 2: retrieve spi board */
-	const target_board_t *spi_board = &(board_list[spi_board_name]);
-
-	/* 3: SPI cable */
-	cable_t spi_cable = (cable_list[spi_board->cable_name]);
-	spi_cable.bus_addr    = _ftdi_jtag->bus_addr();
-	spi_cable.device_addr = _ftdi_jtag->device_addr();
-
-	/* 4: get pinout (cs, oe, rst) */
-	_cs_pin = spi_board->spi_pins_config.cs_pin;
-	_rst_pin = spi_board->reset_pin;
-	_oe_pin = spi_board->oe_pin;
-	_done_pin = spi_board->done_pin;
-
-	/* 5: open SPI interface */
-	_spi = new FtdiSpi(spi_cable, spi_board->spi_pins_config,
-			jtag->getClkFreq(), verbose);
-
-	/* 6: configure pins direction and default state */
+#else
+	(void)board_name;
+#endif
 	init_common(prg_type);
 }
 
 void Efinix::init_common(const Device::prog_type_t &prg_type)
 {
+#ifdef USE_LIBFTDI
 	if (_spi) {
 		_spi->gpio_set_input(_done_pin);
 		_spi->gpio_set_output(_rst_pin | _oe_pin);
 	}
+#endif
 
 	switch (prg_type) {
 		case Device::WR_FLASH:
@@ -142,12 +137,15 @@ void Efinix::init_common(const Device::prog_type_t &prg_type)
 
 Efinix::~Efinix()
 {
-	if (_jtag && _spi)
+#ifdef USE_LIBFTDI
+	if (_jtag)
 		delete _spi;
+#endif
 }
 
 void Efinix::reset()
 {
+#ifdef USE_LIBFTDI
 	if (!_spi) {
 		printError("jtag: reset not supported");
 		return;
@@ -166,6 +164,9 @@ void Efinix::reset()
 		printError("FAIL");
 	else
 		printSuccess("DONE");
+#else
+	printError("jtag: reset not supported");
+#endif
 }
 
 void Efinix::program(unsigned int offset, bool unprotect_flash)
@@ -244,8 +245,13 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 			if (_jtag)
 				ret = FlashInterface::write(offset, const_cast<uint8_t *>(data),
 					length, unprotect_flash);
-			else
+			else {
+#ifdef USE_LIBFTDI
 				ret = programSPI(offset, data, length, unprotect_flash);
+#else
+				ret = false;
+#endif
+			}
 			if (!ret) {
 				delete bit;
 				throw std::runtime_error("Efinix: Failed to write bitstream in flash");
@@ -287,6 +293,7 @@ bool Efinix::dumpFlash(uint32_t base_addr, uint32_t len)
 		return FlashInterface::dump(base_addr, len);
 	}
 
+#ifdef USE_LIBFTDI
 	uint32_t timeout = 1000;
 	_spi->gpio_clear(_rst_pin);
 
@@ -316,10 +323,11 @@ bool Efinix::dumpFlash(uint32_t base_addr, uint32_t len)
 		printError("FAIL");
 	else
 		printSuccess("DONE");
-
+#endif
 	return false;
 }
 
+#ifdef USE_LIBFTDI
 bool Efinix::programSPI(unsigned int offset, const uint8_t *data,
 		const int length, const bool unprotect_flash)
 {
@@ -344,6 +352,8 @@ bool Efinix::programSPI(unsigned int offset, const uint8_t *data,
 	return ret;
 }
 
+#endif
+
 #define SAMPLE_PRELOAD 0x02
 #define EXTEST         0x00
 #define BYPASS         0x0f
@@ -360,7 +370,8 @@ bool Efinix::programJTAG(const uint8_t *data, const int length)
 	if (_fpga_family == TITANIUM_FAMILY)
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 
-	if(_spi) {
+#ifdef USE_LIBFTDI
+	if (_spi) {
 		/* trion has to be reseted with cs low */
 		_spi->gpio_clear(_oe_pin | _cs_pin | _rst_pin);
 		usleep(30000);
@@ -369,6 +380,7 @@ bool Efinix::programJTAG(const uint8_t *data, const int length)
 		_spi->gpio_set(_oe_pin | _rst_pin);  // release OE
 		usleep(50000);
 	}
+#endif
 
 	if (_fpga_family == TITANIUM_FAMILY)
 		_jtag->set_state(Jtag::TEST_LOGIC_RESET);
@@ -385,7 +397,7 @@ bool Efinix::programJTAG(const uint8_t *data, const int length)
 	ProgressBar progress("Load SRAM", length, 50, _quiet);
 
 	for (int i = 0; i < length; i+=xfer_len) {
-		if (i + xfer_len > length) {  // last packet
+		if (i + xfer_len >= length) {  // last packet
 			xfer_len = (length - i);
 			tx_end = Jtag::EXIT1_DR;
 		} else {
@@ -417,8 +429,10 @@ bool Efinix::post_flash_access()
 {
 	if (_skip_reset)
 		printInfo("Skip resetting device");
-	else
+	else if (_spi)
 		reset();
+	else
+		printInfo("JTAG-only session leaves the Flash bridge loaded");
 	return true;
 }
 
@@ -453,7 +467,8 @@ bool Efinix::prepare_flash_access()
 	/* first: load spi over jtag */
 	try {
 		EfinixHexParser bridge(bitname, true);
-		bridge.parse();
+		if (bridge.parse() != EXIT_SUCCESS || bridge.getLength() == 0)
+			return false;
 		const uint8_t *data = bridge.getData();
 		const int length = bridge.getLength() / 8;
 		if (!programJTAG(data, length))
