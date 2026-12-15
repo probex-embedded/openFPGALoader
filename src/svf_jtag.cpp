@@ -10,16 +10,15 @@
 #include <stdexcept>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <fstream>
 #include <limits>
-#include <memory>
 #include <map>
 #include <thread>
 #include <vector>
@@ -30,12 +29,16 @@
 
 void SVF_jtag::split_str(std::string const &str, std::vector<std::string> &vparse)
 {
-	std::string token;
-	std::istringstream tokenStream(str);
-	while (tokenStream >> token){
-		if(!token.empty()){
-			vparse.push_back(token);
+	constexpr auto delimiters = " \t\r\n\f\v()";
+	size_t pos = 0;
+	while ((pos = str.find_first_not_of(" \t\r\n\f\v", pos)) != std::string::npos) {
+		if (str[pos] == '(' || str[pos] == ')') {
+			vparse.emplace_back(1, str[pos++]);
+			continue;
 		}
+		const auto end = str.find_first_of(delimiters, pos);
+		vparse.emplace_back(str, pos, end == std::string::npos ? end : end - pos);
+		pos = end;
 	}
 }
 
@@ -48,113 +51,81 @@ void SVF_jtag::clear_XYR(svf_XYR &t)
 	t.smask.clear();
 }
 
-static unsigned char *parse_hex(std::string const &in, size_t byte_length,
-		bool default_value)
+static unsigned hex_digit(char digit)
 {
-	unsigned char *txbuf = new unsigned char[byte_length];
-	char c;
-	ssize_t last_iter = in.size() - (2 * byte_length);
-	for (ssize_t i = (in.size() - 1), pos = 0; i >= last_iter; i--, pos++) {
-		if (i < 0) {
-			c = default_value ? 0x0f : 0x00;
-		} else {
-			if (in[i] <= '9')
-				c = 0x0f & (in[i] - '0');
-			else
-				c = 0x0f & (in[i] - 'A' + 10);
-		}
-		if (!(pos & 1))
-			txbuf[pos / 2] = c;
-		else
-			txbuf[pos / 2] |= c << 4;
-	}
-	return txbuf;
+	return digit <= '9' ? digit - '0' : digit - 'A' + 10;
 }
 
-/* pas clair:
-* si length != previous length : tout est remis a zero
-* tdi, mask et smask sont memorises. Si pas present c'est la memoire
-* qui est utilise
-* tdo si absent on s'en fout
-* TODO: ameliorer l'analyse des chaines de caracteres
-*/
-void SVF_jtag::parse_XYR(std::vector<std::string> const &vstr, svf_XYR &t)
+static std::vector<uint8_t> parse_hex(const std::string &in, size_t byte_length,
+		bool default_value)
 {
-	if (_verbose)
-		std::cout << std::endl;
-	int mode = 0;
-	std::string s;
-	std::string full_line;
-	full_line.reserve(1276);
-	const auto new_length = stoul(vstr[1]);
-	if (new_length > static_cast<unsigned long>(std::numeric_limits<int>::max()))
+	std::vector<uint8_t> bytes(byte_length, default_value ? 0xff : 0);
+	size_t pos = 0;
+	for (auto digit = in.rbegin(); digit != in.rend() && pos / 2 < byte_length; ++digit, ++pos)
+		bytes[pos / 2] |= hex_digit(*digit) << (4 * (pos % 2));
+	return bytes;
+}
+
+void SVF_jtag::parse_XYR(const std::vector<std::string> &tokens, svf_XYR &scan)
+{
+	if (tokens.size() < 2)
+		throw std::runtime_error("SVF scan is missing its bit length");
+	const auto &length = tokens[1];
+	unsigned bits = 0;
+	const auto parsed = std::from_chars(length.data(), length.data() + length.size(), bits);
+	if (parsed.ec != std::errc{} || parsed.ptr != length.data() + length.size())
+		throw std::runtime_error("invalid SVF scan bit length");
+	if (bits > static_cast<unsigned>(std::numeric_limits<int>::max()))
 		throw std::runtime_error("SVF scan exceeds the JTAG bit limit");
-	if (new_length != t.len) {
-		clear_XYR(t);
+
+	const bool body = tokens[0][0] == 'S';
+	if (!bits && body)
+		throw std::runtime_error("zero SVF bit length is only valid for clearing chain padding");
+	if (bits != scan.len)
+		clear_XYR(scan);
+	scan.len = bits;
+	scan.tdo.clear();
+
+	const std::array<std::string, 4> names{{"TDI", "TDO", "MASK", "SMASK"}};
+	const std::array<std::string *, 4> fields{{&scan.tdi, &scan.tdo, &scan.mask, &scan.smask}};
+	std::array<bool, 4> seen{};
+	for (size_t pos = 2; pos < tokens.size();) {
+		const auto &field = tokens[pos++];
+		const auto name = std::find(names.begin(), names.end(), field);
+		if (name == names.end())
+			throw std::runtime_error("unknown SVF scan field " + field);
+		const auto index = name - names.begin();
+		if (seen[index])
+			throw std::runtime_error("duplicate SVF scan field " + field);
+		seen[index] = true;
+		if (pos == tokens.size() || tokens[pos++] != "(")
+			throw std::runtime_error("expected '(' after SVF scan field " + field);
+
+		std::string value;
+		while (pos < tokens.size() && tokens[pos] != ")") {
+			if (tokens[pos].find_first_not_of("0123456789ABCDEF") != std::string::npos)
+				throw std::runtime_error("invalid hexadecimal SVF scan field " + field);
+			value += tokens[pos++];
+		}
+		if (pos == tokens.size() || value.empty())
+			throw std::runtime_error("empty or unterminated SVF scan field " + field);
+		++pos;
+		const auto first = value.find_first_not_of('0');
+		const auto digits = first == std::string::npos ? 0 : value.size() - first;
+		const unsigned max_digits = (bits + 3) / 4;
+		if (digits > max_digits ||
+				(digits == max_digits && bits % 4 && hex_digit(value[first]) >= (1U << (bits % 4))))
+			throw std::runtime_error("SVF scan field " + field + " exceeds its declared bit length");
+		*fields[index] = std::move(value);
 	}
-	t.len = new_length;
-	t.tdo.clear();
-	if (t.len == 0)
+	if (!bits) {
+		clear_XYR(scan);
 		return;
-	for (size_t pos = 2; pos < vstr.size(); pos++) {
-		s = vstr[pos];
-
-		if (s.empty()){
-			throw std::runtime_error("Error parsing instruction: extraneous spaces");
-			return;
-		}
-
-		if (!s.compare("TDO")) {
-			mode = 1;
-			continue;
-		} else if (!s.compare("TDI")) {
-			mode = 2;
-			continue;
-		} else if (!s.compare("MASK")) {
-			mode = 3;
-			continue;
-		} else if (!s.compare("SMASK")) {
-			mode = 4;
-			continue;
-		}
-
-		if (s.front() == '(')
-			s = s.substr(1);
-		if (s.front() == '\t')
-			s = s.substr(1);
-		if (s.back() == ')')
-			s = s.substr(0, s.size() - 1);
-
-		/* faut analyser et convertir le string ici
-		 * quand s.back() == ')'
-		 */
-
-		full_line += s;
-		s.clear();
-
-		if (vstr[pos].back() == ')') {
-			switch (mode) {
-			case 1:
-				t.tdo.clear();
-				t.tdo = full_line;
-				break;
-			case 2:
-				t.tdi = full_line;
-				break;
-			case 3:
-				t.mask.clear();
-				t.mask = full_line;
-				break;
-			case 4:
-				t.smask.clear();
-				t.smask = full_line;
-				break;
-			}
-			full_line.clear();
-		}
 	}
-	if (vstr[0][0] == 'S')
-		shift_scan(t, vstr[0][1] == 'I');
+	if (scan.tdi.empty())
+		throw std::runtime_error("missing TDI for " + tokens[0] + " scan");
+	if (body)
+		shift_scan(scan, tokens[0][1] == 'I');
 }
 
 static void append_scan_bits(std::vector<uint8_t> &out, const uint8_t *in, size_t offset, size_t bits)
@@ -182,13 +153,13 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 	const size_t bytes = (bits + 7) / 8;
 	const auto end_state = instruction ? _endir : _enddr;
 	std::vector<uint8_t> data, expected, mask, captured;
-	std::unique_ptr<uint8_t[]> target_data, target_expected, target_mask;
+	std::vector<uint8_t> target_data, target_expected, target_mask;
 
 	if (capture)
 		captured.resize(bytes);
 	const auto apply_smask = [](const svf_XYR &part, uint8_t *tdi, size_t count) {
 		if (!part.smask.empty()) {
-			std::unique_ptr<uint8_t[]> smask(parse_hex(part.smask, count, false));
+			const auto smask = parse_hex(part.smask, count, false);
 			for (size_t byte = 0; byte < count; ++byte)
 				tdi[byte] &= smask[byte];
 		}
@@ -205,14 +176,14 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 			if (!part->len)
 				continue;
 			const size_t count = (part->len + 7U) / 8;
-			std::unique_ptr<uint8_t[]> tdi(parse_hex(part->tdi, count, false));
-			apply_smask(*part, tdi.get(), count);
-			append_scan_bits(data, tdi.get(), offset, part->len);
+			auto tdi = parse_hex(part->tdi, count, false);
+			apply_smask(*part, tdi.data(), count);
+			append_scan_bits(data, tdi.data(), offset, part->len);
 			if (!part->tdo.empty()) {
-				std::unique_ptr<uint8_t[]> tdo(parse_hex(part->tdo, count, false));
-				std::unique_ptr<uint8_t[]> tdo_mask(parse_hex(part->mask, count, part->mask.empty()));
-				append_scan_bits(expected, tdo.get(), offset, part->len);
-				append_scan_bits(mask, tdo_mask.get(), offset, part->len);
+				const auto tdo = parse_hex(part->tdo, count, false);
+				const auto tdo_mask = parse_hex(part->mask, count, part->mask.empty());
+				append_scan_bits(expected, tdo.data(), offset, part->len);
+				append_scan_bits(mask, tdo_mask.data(), offset, part->len);
 			}
 			offset += part->len;
 		}
@@ -223,16 +194,16 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 		_jtag->read_write(data.data(), capture ? captured.data() : nullptr, bits, end_state != shift_state);
 		_jtag->set_state(end_state);
 	} else {
-		target_data.reset(parse_hex(scan.tdi, bytes, false));
-		apply_smask(scan, target_data.get(), bytes);
+		target_data = parse_hex(scan.tdi, bytes, false);
+		apply_smask(scan, target_data.data(), bytes);
 		auto *tdo = capture ? captured.data() : nullptr;
 		if (instruction)
-			_jtag->shiftIR(target_data.get(), tdo, bits, end_state);
+			_jtag->shiftIR(target_data.data(), tdo, bits, end_state);
 		else
-			_jtag->shiftDR(target_data.get(), tdo, bits, end_state);
+			_jtag->shiftDR(target_data.data(), tdo, bits, end_state);
 		if (capture) {
-			target_expected.reset(parse_hex(scan.tdo, bytes, false));
-			target_mask.reset(parse_hex(scan.mask, bytes, scan.mask.empty()));
+			target_expected = parse_hex(scan.tdo, bytes, false);
+			target_mask = parse_hex(scan.mask, bytes, scan.mask.empty());
 			if (bits % 8)
 				target_mask[bytes - 1] &= (1U << (bits % 8)) - 1;
 		}
@@ -240,8 +211,8 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 
 	if (!capture)
 		return;
-	const auto *check_mask = padded ? mask.data() : target_mask.get();
-	const auto *check_tdo = padded ? expected.data() : target_expected.get();
+	const auto *check_mask = padded ? mask.data() : target_mask.data();
+	const auto *check_tdo = padded ? expected.data() : target_expected.data();
 	for (size_t byte = 0; byte < bytes; ++byte) {
 		if ((captured[byte] ^ check_tdo[byte]) & check_mask[byte]) {
 			std::cerr << "TDO value ";
