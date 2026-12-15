@@ -231,6 +231,31 @@ void ProbeXSpi::configureEfinix(const uint8_t *data, uint32_t length)
 	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
 }
 
+void ProbeXSpi::configureEf3Serial(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+
+	// DS600 Table 2-9-2: PROGRAMN low >= 1 us and INITN low <= 35 ms.
+	// The fixture exposes INITN && DONE on the single status input.
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(100us);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: EF3 configuration status stayed high in reset");
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(36ms);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: EF3 configuration status rose before the transfer");
+	transfer(nullptr, data, nullptr, length);
+
+	const auto deadline = std::chrono::steady_clock::now() + 100ms;
+	do {
+		if (command(spi, {config_io}, 3)[2] == 1)
+			return;
+		std::this_thread::sleep_for(1ms);
+	} while (std::chrono::steady_clock::now() < deadline);
+	throw std::runtime_error("ProbeX: EF3 INITN/DONE did not report success");
+}
+
 void ProbeXSpi::configureLogos2Serial(const uint8_t *data, uint32_t length)
 {
 	using namespace std::chrono_literals;

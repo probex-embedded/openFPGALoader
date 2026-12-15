@@ -939,6 +939,25 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				return EXIT_FAILURE;
 			}
 		}
+		if (args.board == "ef3l90_serial") {
+			try {
+				if (args.prg_type != Device::WR_SRAM || extension != "bin" ||
+				    args.detect || args.detect_flash || args.pin_config || args.offset ||
+				    args.enable_quad || args.disable_quad || args.unprotect_flash ||
+				    args.protect_flash || args.bulk_erase_flash || args.freq > 25000000U)
+					throw std::runtime_error("ProbeX: EF3 Slave Serial requires SRAM .bin configuration at up to 25 MHz");
+				RawParser bit(args.bit_file, false);
+				if (bit.parse() != EXIT_SUCCESS || bit.getLength() <= 0)
+					throw std::runtime_error("ProbeX: invalid or empty EF3 Slave Serial image");
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::Ef3Serial);
+				spi.configureEf3Serial(bit.getData(), bit.getLength() / 8U);
+				printSuccess("EF3 Slave Serial configuration complete (INITN and DONE high)");
+				return EXIT_SUCCESS;
+			} catch (const std::exception &error) {
+				printError(error.what());
+				return EXIT_FAILURE;
+			}
+		}
 		const struct PangoSerialProfile {
 			const char *board;
 			const char *name;
