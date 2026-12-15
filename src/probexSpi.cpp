@@ -256,15 +256,15 @@ void ProbeXSpi::configureEf3Serial(const uint8_t *data, uint32_t length)
 	throw std::runtime_error("ProbeX: EF3 INITN/DONE did not report success");
 }
 
-void ProbeXSpi::configureLogos2Serial(const uint8_t *data, uint32_t length)
+void ProbeXSpi::configurePangoSerial(const uint8_t *data, uint32_t length)
 {
 	using namespace std::chrono_literals;
-	// UG040005 Figure 2-15: TPL <= 11ms, TINIT2CLK >= 200us.
-	// MODE[2:0] is strapped to 111. The fixture combines INIT_FLAG_N and CFG_DONE.
+	// DS02001 Table 4-15 and UG040005 Figure 2-15 require 200 us
+	// after INIT rises. Wait for the slower device family (TPL <= 11 ms).
 	command(spi, {config_io, 0}, 3);
 	std::this_thread::sleep_for(100us);
 	if (command(spi, {config_io}, 3)[2] != 0)
-		throw std::runtime_error("ProbeX: Logos2 configuration status stayed high in reset");
+		throw std::runtime_error("ProbeX: Pango Slave Serial configuration status stayed high in reset");
 	command(spi, {config_io, 1}, 3);
 	std::this_thread::sleep_for(12ms);
 	transfer(nullptr, data, nullptr, length);
@@ -280,11 +280,11 @@ void ProbeXSpi::configureLogos2Serial(const uint8_t *data, uint32_t length)
 			transfer(nullptr, nops.data(), nullptr, 16);
 			if (command(spi, {config_io}, 3)[2] == 1)
 				return;
-			throw std::runtime_error("ProbeX: Logos2 INIT/DONE fell during wakeup");
+			throw std::runtime_error("ProbeX: Pango Slave Serial INIT/DONE fell during wakeup");
 		}
 		transfer(nullptr, nops.data(), nullptr, nops.size());
 	} while (std::chrono::steady_clock::now() < deadline);
-	throw std::runtime_error("ProbeX: Logos2 INIT/DONE did not report success");
+	throw std::runtime_error("ProbeX: Pango Slave Serial INIT/DONE did not report success");
 }
 
 void ProbeXSpi::configurePgl22g(const uint8_t *data, uint32_t length)

@@ -263,6 +263,8 @@ static std::map <std::string, target_board_t> board_list = {
 			0, 0, 0, 0, 0, 0, 0, 0, 0, CABLE_MHZ(1)),
 	SPI_BOARD("ef3l90_serial", "anlogic", "ef3l90", "probex",
 			0, 0, 0, 0, 0, 0, 0, 0, 0, CABLE_MHZ(1)),
+	SPI_BOARD("pgl22g_mbg324_serial", "pango", "pgl22g", "probex",
+			0, 0, 0, 0, 0, 0, 0, 0, 0, CABLE_MHZ(1)),
 	SPI_BOARD("pgl22g_mbg324_sspi", "pango", "pgl22g", "probex",
 			0, 0, 0, 0, 0, 0, 0, 0, 0, CABLE_MHZ(1)),
 	SPI_BOARD("slg47910", "renesas", "slg47910", "probex",

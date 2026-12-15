@@ -964,13 +964,14 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			const char *device;
 			const char *package;
 			uint32_t idcode;
-			bool logos2;
+			bool slave_spi;
 		} pango_profiles[] = {
-			{"pgl22g_mbg324_sspi", "PGL22G-MBG324", "Logos-PGL22G-", "-MBG324", 0x00303899U, false},
-			{"pg2l25h_mbg325_serial", "PG2L25H-MBG325", "Logos2-PG2L25H-", "-MBG325", 0x00600899U, true},
-			{"pg2l50h_fbg484_serial", "PG2L50H-FBG484", "Logos2-PG2L50H-", "-FBG484", 0x00601899U, true},
-			{"pg2l100h_fbg676_serial", "PG2L100H-FBG676", "Logos2-PG2L100H-", "-FBG676", 0x00602899U, true},
-			{"pg2l200h_fbb676_serial", "PG2L200H-FBB676", "Logos2-PG2L200H-", "-FBB676", 0x00603899U, true},
+			{"pgl22g_mbg324_sspi", "PGL22G-MBG324", "Logos-PGL22G-", "-MBG324", 0x00303899U, true},
+			{"pgl22g_mbg324_serial", "PGL22G-MBG324", "Logos-PGL22G-", "-MBG324", 0x00303899U, false},
+			{"pg2l25h_mbg325_serial", "PG2L25H-MBG325", "Logos2-PG2L25H-", "-MBG325", 0x00600899U, false},
+			{"pg2l50h_fbg484_serial", "PG2L50H-FBG484", "Logos2-PG2L50H-", "-FBG484", 0x00601899U, false},
+			{"pg2l100h_fbg676_serial", "PG2L100H-FBG676", "Logos2-PG2L100H-", "-FBG676", 0x00602899U, false},
+			{"pg2l200h_fbb676_serial", "PG2L200H-FBB676", "Logos2-PG2L200H-", "-FBB676", 0x00603899U, false},
 		};
 		const auto pango = std::find_if(std::begin(pango_profiles), std::end(pango_profiles),
 			[&args](const PangoSerialProfile &profile) { return args.board == profile.board; });
@@ -981,7 +982,7 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				    args.enable_quad || args.disable_quad || args.unprotect_flash ||
 				    args.protect_flash || args.bulk_erase_flash || args.freq > 1000000U)
 					throw std::runtime_error("ProbeX: Pango serial mode requires .sbit SRAM configuration at up to 1 MHz");
-				const bool logos2 = pango->logos2;
+				const bool slave_spi = pango->slave_spi;
 
 				RawParser bit(args.bit_file, false);
 				constexpr unsigned payload_start = 0x664;
@@ -1009,7 +1010,7 @@ int spi_comm(struct arguments args, const cable_t &cable,
 						have_id = (word(data + i + 4) & 0x0fffffffU) == pango->idcode;
 						i += 4;
 					} else if (have_id && packet == 0xa8c00001U) {
-						if (!logos2 && (word(data + i + 4) & 0x10U))
+						if (slave_spi && (word(data + i + 4) & 0x10U))
 							throw std::runtime_error("ProbeX: export .sbit without Persist Slave SPI Pin");
 						have_control = true;
 					}
@@ -1017,11 +1018,11 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				if (!have_control)
 					throw std::runtime_error("ProbeX: missing Pango sync, matching IDR, or CTRL0R");
 				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num,
-					logos2 ? ProbeXSpi::Use::Logos2Serial : ProbeXSpi::Use::Pgl22g);
-				if (logos2)
-					spi.configureLogos2Serial(data, length);
-				else
+					slave_spi ? ProbeXSpi::Use::Pgl22g : ProbeXSpi::Use::PangoSerial);
+				if (slave_spi)
 					spi.configurePgl22g(data, length);
+				else
+					spi.configurePangoSerial(data, length);
 				printSuccess(std::string(pango->name) + " configuration complete (INIT and DONE high)");
 				return EXIT_SUCCESS;
 			} catch (const std::exception &error) {
