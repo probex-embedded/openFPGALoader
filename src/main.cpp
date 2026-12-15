@@ -17,6 +17,8 @@
 #include <sstream>
 #include <vector>
 
+#include "pangoCompa.hpp"
+
 #ifdef ENABLE_ALTERA_SUPPORT
 #include "altera.hpp"
 #endif
@@ -583,6 +585,9 @@ int main(int argc, char **argv)
 			delete(jtag);
 			return EXIT_FAILURE;
 #endif
+		} else if (fab == "pango") {
+			fpga = new PangoCompa(jtag, args.bit_file, args.file_type,
+				args.prg_type, args.verify, args.verbose);
 		} else if (fab == "altera") {
 #ifdef ENABLE_ALTERA_SUPPORT
 			fpga = new Altera(jtag, args.bit_file, args.file_type,

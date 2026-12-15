@@ -99,6 +99,9 @@ static std::map <uint32_t, fpga_model> fpga_list = {
 	{0x04011093, {"xilinx", "spartan6", "xc6slx100",       6}},
 	{0x4403d093, {"xilinx", "spartan6", "xc6slx150T",      6}},
 
+	/* Pango Compa, device-version nibble ignored */
+	{0x00419899, {"pango", "compa", "PGC2KG", 10}},
+
 	/* Xilinx Spartan7 */
 	{0x03622093, {"xilinx", "spartan7", "xc7s6",           6}},
 	{0x03620093, {"xilinx", "spartan7", "xc7s15ftgb196-1", 6}},

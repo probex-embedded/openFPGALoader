@@ -297,6 +297,7 @@ set(OPENFPGALOADER_SOURCE
 	src/common.cpp
 	src/configBitstreamParser.cpp
 	src/device.cpp
+	src/pangoCompa.cpp
 	src/display.cpp
 	src/main.cpp
 	src/progressBar.cpp
@@ -309,6 +310,7 @@ set(OPENFPGALOADER_HEADERS
 	src/configBitstreamParser.hpp
 	src/cxxopts.hpp
 	src/device.hpp
+	src/pangoCompa.hpp
 	src/display.hpp
 	src/part.hpp
 	src/progressBar.hpp
