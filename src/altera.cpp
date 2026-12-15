@@ -44,6 +44,8 @@ Altera::Altera(Jtag *jtag, const std::string &filename,
 	/* check device family */
 	_idcode = _jtag->get_target_device_id();
 	std::string family = fpga_list[_idcode].family;
+	if (family == "cyclone 10 GX")
+		throw std::runtime_error("Cyclone 10 GX: use a Quartus SVF for JTAG or an RPD over direct SPI");
 	if (family == "MAX 10") {
 		_fpga_family = MAX10_FAMILY;
 	} else if (family == "agilex 3") {

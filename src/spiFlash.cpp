@@ -87,17 +87,41 @@
 
 constexpr uint32_t at25ff041a_jedec = 0x1f4408;
 constexpr uint32_t mx25um51245g_jedec = 0xc2803a;
+constexpr unsigned epcql1024_die_bytes = 32U << 20;
+static flash_t epcql1024_flash = {
+	.manufacturer = "Altera",
+	.model = "EPCQL1024",
+	.nr_sector = 2048,
+	.sector_erase = true,
+	.subsector_erase = true,
+	.has_extended = false,
+	.tb_otp = false,
+	.tb_offset = (1 << 5),
+	.tb_register = STATR,
+	.bp_len = 4,
+	.bp_offset = {(1 << 2), (1 << 3), (1 << 4), (1 << 6)},
+	.quad_register = NONER,
+	.quad_mask = 0,
+	.global_lock = false,
+};
 
 static bool is_w25q512jv(uint32_t jedec)
 {
 	return jedec == 0xef4020 || jedec == 0xef7020;
 }
 
-SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose):
+SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epcql1024):
 	_spi(spi), _verbose(verbose), _jedec_id(0),
 	_flash_model(NULL), _unprotect(unprotect), _must_relock(false),
-	_status(0), _use_4b_opcodes(false)
+	_status(0), _use_4b_opcodes(false), _epcql1024(epcql1024)
 {
+	if (_epcql1024) {
+		read_id();
+		uint8_t fsr = 0;
+		if (_spi->spi_put(FLASH_RFSR, nullptr, &fsr, 1) != 0 || (fsr & 0x81) != 0x81)
+			throw std::runtime_error("EPCQL1024: expected ready Flash in four-byte address mode");
+		return;
+	}
 	reset();
 	power_up();
 	read_id();
@@ -119,6 +143,10 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose):
 
 int SPIFlash::bulk_erase(bool verbose, bool skip_bp_check)
 {
+	if (_epcql1024) {
+		printError("EPCQL1024: use an explicit sector write range");
+		return -1;
+	}
 	int ret = 0, ret2 = 0;
 	uint8_t bp = 0;
     // timeout my be selected on flash size 
@@ -176,54 +204,50 @@ int SPIFlash::bulk_erase(bool verbose, bool skip_bp_check)
 	return ret | ret2;
 }
 
+int SPIFlash::address_command(uint8_t &cmd, uint8_t cmd_4byte, uint8_t addr_bytes[4],
+		uint32_t addr, bool four_bytes)
+{
+	// EPCQ-L uses the legacy single-lane opcodes with four-byte addresses.
+	const int width = four_bytes || _epcql1024 ? 4 : 3;
+	if (four_bytes && !_epcql1024)
+		cmd = cmd_4byte;
+	for (int i = 0; i < width; ++i)
+		addr_bytes[i] = static_cast<uint8_t>(addr >> (8 * (width - i - 1)));
+	return width;
+}
+
 /* sector -> subsector for micron */
 int SPIFlash::sector_erase(int addr)
 {
-	uint8_t tx[5];
-	uint32_t len = 0;
-
-	uint8_t cmd = (!_use_4b_opcodes && addr <= 0xffffff) ? FLASH_SE : FLASH_4SE;
-
-	if (cmd == FLASH_4SE)
-		tx[len++] = static_cast<uint8_t>(0xff & (addr >> 24));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr >> 16));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
-
-	return _spi->spi_put(cmd, tx, NULL, len) == 0 ? 0 : -1;
+	uint8_t tx[4], cmd = FLASH_SE;
+	const int width = address_command(cmd, FLASH_4SE, tx, addr, _use_4b_opcodes || addr > 0xffffff);
+	return _spi->spi_put(cmd, tx, nullptr, width) == 0 ? 0 : -1;
 }
 
 int SPIFlash::block32_erase(int addr)
 {
-	uint8_t tx[5];
-	uint32_t len = 0;
-
-	uint8_t cmd = (!_use_4b_opcodes && addr <= 0xffffff) ? FLASH_BE32 : FLASH_4BE32;
-
-	if (cmd == FLASH_4BE32)
-		tx[len++] = static_cast<uint8_t>(0xff & (addr >> 24));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr >> 16));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
-
-	return _spi->spi_put(cmd, tx, NULL, len) == 0 ? 0 : -1;
+	uint8_t tx[4], cmd = FLASH_BE32;
+	const int width = address_command(cmd, FLASH_4BE32, tx, addr, _use_4b_opcodes || addr > 0xffffff);
+	return _spi->spi_put(cmd, tx, nullptr, width) == 0 ? 0 : -1;
 }
 
 /* block64 -> sector for micron */
 int SPIFlash::block64_erase(int addr)
 {
-	uint8_t tx[5];
-	uint32_t len = 0;
+	uint8_t tx[4], cmd = FLASH_BE64;
+	const int width = address_command(cmd, FLASH_4BE64, tx, addr, _use_4b_opcodes || addr > 0xffffff);
+	return _spi->spi_put(cmd, tx, nullptr, width) == 0 ? 0 : -1;
+}
 
-	uint8_t cmd = (!_use_4b_opcodes && addr <= 0xffffff) ? FLASH_BE64 : FLASH_4BE64;
-
-	if (cmd == FLASH_4BE64)
-		tx[len++] = static_cast<uint8_t>(0xff & (addr >> 24));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr >> 16));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr >>  8));
-	tx[len++] = static_cast<uint8_t>(0xff & (addr      ));
-
-	return _spi->spi_put(cmd, tx, NULL, len) == 0 ? 0 : -1;
+bool SPIFlash::epcql_status_ok()
+{
+	if (!_epcql1024)
+		return true;
+	uint8_t fsr = 0;
+	if (_spi->spi_put(FLASH_RFSR, nullptr, &fsr, 1) == 0 && (fsr & 0xb3) == 0x81)
+		return true;
+	printError("EPCQL1024: program/erase fault or invalid flag status");
+	return false;
 }
 
 int SPIFlash::sectors_erase(int base_addr, int size)
@@ -274,7 +298,7 @@ int SPIFlash::sectors_erase(int base_addr, int size)
 		if (ret == -1) {
 			break;
 		}
-		if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 100000, false) != 0) {
+		if (_spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 100000, false) != 0 || !epcql_status_ok()) {
 			ret = -1;
 			break;
 		}
@@ -290,68 +314,42 @@ int SPIFlash::sectors_erase(int base_addr, int size)
 
 int SPIFlash::write_page(int addr, const uint8_t *data, int len)
 {
-	uint32_t addr_len;
-	uint8_t write_cmd;
-	uint32_t i = 0;
-
-	if (!_use_4b_opcodes && addr <= 0xffffff) {
-		addr_len = 3;
-		write_cmd = FLASH_PP;
-	} else {
-		addr_len = 4;
-		write_cmd = FLASH_4PP;
-	}
-
-	uint8_t tx[len+addr_len];
-
-	if (write_cmd == FLASH_4PP)
-		tx[i++] = (uint8_t)(0xff & (addr >> 24));
-	tx[i++] = (uint8_t)(0xff & (addr >> 16));
-	tx[i++] = (uint8_t)(0xff & (addr >>  8));
-	tx[i++] = (uint8_t)(0xff & (addr      ));
-
-	memcpy(tx+addr_len, data, len);
+	uint8_t write_cmd = FLASH_PP;
+	uint8_t tx[len + 4];
+	const int addr_len = address_command(write_cmd, FLASH_4PP, tx, addr, _use_4b_opcodes || addr > 0xffffff);
+	memcpy(tx + addr_len, data, len);
 
 	if (write_enable() != 0)
 		return -1;
 
 	if (_spi->spi_put(write_cmd, tx, NULL, len + addr_len) != 0)
 		return -1;
-	return _spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 1000) == 0 ? 0 : -1;
+	return _spi->spi_wait(FLASH_RDSR, FLASH_RDSR_WIP, 0x00, 1000) == 0 && epcql_status_ok() ? 0 : -1;
 }
 
 int SPIFlash::read(int base_addr, uint8_t *data, int len)
 {
-	uint32_t addr_len;
-	uint8_t read_cmd;
-	uint32_t i = 0;
+	if (_epcql1024 && (base_addr < 0 || len < 0 || uint64_t(base_addr) + len > capacity_bytes()))
+		return -1;
 
-	/* An entire read transaction needs to fit in its address width. */
-	if (!_use_4b_opcodes && static_cast<int64_t>(base_addr) + len <= 0x1000000) {
-		addr_len = 3;
-		read_cmd = FLASH_READ;
-	} else {
-		addr_len = 4;
-		read_cmd = FLASH_4READ;
+	while (len > 0) {
+		// Sequential EPCQ-L reads wrap within the selected die.
+		const int size = _epcql1024 ? std::min(len, int(epcql1024_die_bytes -
+			(uint32_t(base_addr) % epcql1024_die_bytes))) : len;
+		uint8_t read_cmd = FLASH_READ;
+		uint8_t tx[size + 4], rx[size + 4];
+		const bool four_bytes = _use_4b_opcodes || int64_t(base_addr) + size > 0x1000000;
+		const int addr_len = address_command(read_cmd, FLASH_4READ, tx, base_addr, four_bytes);
+		memset(tx + addr_len, 0xff, size);
+		const int ret = _spi->spi_put(read_cmd, tx, rx, size + addr_len);
+		if (ret != 0)
+			return ret;
+		memcpy(data, rx + addr_len, size);
+		base_addr += size;
+		data += size;
+		len -= size;
 	}
-
-	uint8_t tx[len+addr_len];
-	uint8_t rx[len+addr_len];
-
-	if (read_cmd == FLASH_4READ)
-		tx[i++] = (uint8_t)(0xff & (base_addr >> 24));
-	tx[i++] = (uint8_t)(0xff & (base_addr >> 16));
-	tx[i++] = (uint8_t)(0xff & (base_addr >>  8));
-	tx[i++] = (uint8_t)(0xff & (base_addr      ));
-
-	memset(tx + addr_len, 0xff, len);
-
-	int ret = _spi->spi_put(read_cmd, tx, rx, len+addr_len);
-	if (ret == 0)
-		memcpy(data, rx+addr_len, len);
-	else
-		printf("error\n");
-	return ret;
+	return 0;
 }
 
 bool SPIFlash::dump(const std::string &filename, const int &base_addr,
@@ -417,6 +415,10 @@ bool SPIFlash::at25ff041a_unprotected(uint8_t sr1)
 
 bool SPIFlash::supports_block_protection()
 {
+	if (_epcql1024 && get_bp() != 0) {
+		printError("EPCQL1024: Flash block protection is set");
+		return false;
+	}
 	if (jedec_id() == mx25um51245g_jedec) {
 		uint8_t security = 0;
 		if (_spi->spi_put(0x2b, nullptr, &security, 1) != 0 || (security & 0x80)) {
@@ -440,7 +442,7 @@ bool SPIFlash::supports_block_protection()
 bool SPIFlash::prepare_flash(const int base_addr, const int len)
 {
 	/* If flash not already detected: do that here */
-	if (_jedec_id == 0) {
+	if (_jedec_id == 0 && !_flash_model) {
 		try {
 			read_id();
 		} catch(std::exception &e) {
@@ -684,6 +686,15 @@ void SPIFlash::reset()
 
 void SPIFlash::read_id()
 {
+	if (_epcql1024) {
+		uint8_t id[2]{};
+		if (_spi->spi_put(0x9f, nullptr, id, sizeof(id)) != 0 ||
+		    uint8_t((id[0] << 2) | (id[1] >> 6)) != 0x21)
+			throw std::runtime_error("EPCQL1024: expected silicon ID 0x21 after two dummy clocks");
+		_flash_model = &epcql1024_flash;
+		printInfo("Detected: Altera EPCQL1024, silicon ID 0x21, 128 MiB");
+		return;
+	}
 	int len = 4;
 	uint8_t rx[512];
 	bool has_edid = false;

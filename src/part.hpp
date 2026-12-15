@@ -335,6 +335,9 @@ static std::map <uint32_t, fpga_model> fpga_list = {
     {0x031030dd, {"altera", "MAX 10", "10M16D", 10}},
 	{0x031050dd, {"altera", "MAX 10", "10M50D", 10}},
 
+	/* Altera Cyclone 10 GX */
+	{0x02e120dd, {"altera", "cyclone 10 GX", "10CX220", 10}},
+
 	/* Altera Stratix V */
 	{0x029070dd, {"altera", "stratix V GS", "5SGSD5", 10}},
 

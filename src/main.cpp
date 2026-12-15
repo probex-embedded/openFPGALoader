@@ -141,6 +141,7 @@ struct arguments {
 	bool read_xadc;
 	std::string read_register;
 	std::string user_flash;
+	bool epcql1024 = false;
 };
 
 int run_xvc_server(const struct arguments &args, const cable_t &cable,
@@ -277,6 +278,11 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 	cable = select_cable->second;
+	if (args.epcql1024 && (!args.spi || cable.type != MODE_PROBEX || board ||
+			args.freq > 50000000 || args.unprotect_flash || args.protect_flash || args.bulk_erase_flash)) {
+		printError("--epcql1024 requires -c probex --spi, at most 50 MHz and no protection or bulk-erase options");
+		return EXIT_FAILURE;
+	}
 
 #ifdef USE_LIBFTDI
 	if (args.ftdi_channel != -1) {
@@ -753,7 +759,7 @@ int run_xvc_server(const struct arguments &args, const cable_t &cable,
 static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, int read_burst,
 			    ConfigBitstreamParser *image = nullptr)
 {
-	SPIFlash flash(&spi, args.unprotect_flash, args.verbose);
+	SPIFlash flash(&spi, args.unprotect_flash, args.verbose, args.epcql1024);
 	flash.display_status_reg();
 	if (args.detect || args.detect_flash)
 		return EXIT_SUCCESS;
@@ -782,9 +788,35 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 			printError("Error: invalid direct SPI Flash write range");
 			return EXIT_FAILURE;
 		}
-		if (flash.erase_and_prog(args.offset, image->getData(), length) != 0)
+		uint32_t address = args.offset;
+		uint32_t size = length;
+		const uint8_t *data = image->getData();
+		std::vector<uint8_t> with_neighbors;
+		if (const uint32_t capacity = flash.capacity_bytes()) {
+			const uint32_t end = address + size;
+			if (end > capacity) {
+				printError("flash overflow");
+				return EXIT_FAILURE;
+			}
+			const uint32_t mask = flash.erase_granularity() - 1;
+			const uint32_t head = address & mask;
+			const uint32_t tail = (-end) & mask;
+			if (head || tail) {
+				address -= head;
+				with_neighbors.resize(head + size + tail);
+				if ((head && flash.read(address, with_neighbors.data(), head) != 0) ||
+				    (tail && flash.read(end, with_neighbors.data() + head + size, tail) != 0)) {
+					printError("Error: could not read adjacent Flash bytes before erase");
+					return EXIT_FAILURE;
+				}
+				std::copy_n(data, size, with_neighbors.begin() + head);
+				data = with_neighbors.data();
+				size = with_neighbors.size();
+			}
+		}
+		if (flash.erase_and_prog(address, data, size) != 0)
 			return EXIT_FAILURE;
-		if (args.verify && !flash.verify(args.offset, image->getData(), length, read_burst))
+		if (args.verify && !flash.verify(address, data, size, read_burst))
 			return EXIT_FAILURE;
 	}
 
@@ -1176,6 +1208,8 @@ int parse_opt(int argc, char **argv, struct arguments *args,
 			("external-flash",
 				"select ext flash for device with internal and external storage",
 				cxxopts::value<bool>(args->external_flash))
+			("epcql1024", "use Altera EPCQL1024 single-lane NOR protocol with ProbeX SPI",
+				cxxopts::value<bool>(args->epcql1024))
 			("file-size",
 				"provides size in Byte to dump, must be used with dump-flash",
 				cxxopts::value<unsigned int>(args->file_size))

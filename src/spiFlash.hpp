@@ -40,9 +40,10 @@ class FlashDataSection {
 
 class SPIFlash {
 	public:
-		SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose);
+		SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epcql1024 = false);
 		uint32_t jedec_id() const { return _jedec_id >> 8; }
 		uint32_t capacity_bytes() const { return _flash_model ? _flash_model->nr_sector * 65536U : 0; }
+		uint32_t erase_granularity() const { return _flash_model && _flash_model->subsector_erase ? 4096U : 65536U; }
 		/* power */
 		virtual void power_up();
 		virtual void power_down();
@@ -159,6 +160,8 @@ class SPIFlash {
 
 	private:
 		bool prepare_flash(const int base_addr, const int len);
+		int address_command(uint8_t &cmd, uint8_t cmd_4byte, uint8_t addr_bytes[4], uint32_t addr, bool four_bytes);
+		bool epcql_status_ok();
 		bool at25ff041a_unprotected(uint8_t sr1);
 		bool supports_block_protection();
 
@@ -186,6 +189,7 @@ class SPIFlash {
 		bool _must_relock;
 		uint8_t _status;
 		bool _use_4b_opcodes; /**< Use dedicated four-byte address commands at all addresses. */
+		bool _epcql1024;
 };
 
 #endif  // SRC_SPIFLASH_HPP_
