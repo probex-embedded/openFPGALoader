@@ -8,6 +8,8 @@
 #include <inttypes.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -718,6 +720,9 @@ void Xilinx::program(unsigned int offset, bool unprotect_flash)
 		throw std::runtime_error(e.what());
 	}
 
+	const std::unique_ptr<ConfigBitstreamParser> primary_image(bit);
+	const std::unique_ptr<ConfigBitstreamParser> secondary_image(secondary_bit);
+
 	if (_verbose) {
 		if (bit)
 			bit->displayHeader();
@@ -727,7 +732,6 @@ void Xilinx::program(unsigned int offset, bool unprotect_flash)
 
 	if (_fpga_family == XCF_FAMILY) {
 		xcf_program(bit);
-		delete bit;
 		return;
 	}
 
@@ -746,13 +750,13 @@ void Xilinx::program(unsigned int offset, bool unprotect_flash)
 			}
 		}
 	} else {
-		if (_fpga_family == SPARTAN3_FAMILY)
-			xc3s_flow_program(bit);
-		else
+		if (_fpga_family == SPARTAN3_FAMILY) {
+			if (!xc3s_flow_program(bit))
+				throw std::runtime_error("Spartan-3 SRAM configuration failed");
+		} else {
 			program_mem(bit);
+		}
 	}
-
-	delete bit;
 }
 
 bool Xilinx::post_flash_access()
@@ -806,16 +810,23 @@ bool Xilinx::load_bridge()
 	bitname = PathHelper::absolutePath(bitname);
 #endif
 
+	/* Some ISE bridges, including xc6slx45csg324, are shipped uncompressed. */
+	if (_spiOverJtagPath.empty() && !std::ifstream(bitname, std::ios::binary))
+		bitname.resize(bitname.size() - 3);
+
 	/* first: load spi over jtag */
 	try {
 		BitParser bridge(bitname, true, _verbose);
 		printSuccess("Use: " + bridge.getFilename());
 
-		bridge.parse();
-		if (_fpga_family == SPARTAN3_FAMILY)
-			xc3s_flow_program(&bridge);
-		else
+		if (bridge.parse() != EXIT_SUCCESS)
+			throw std::runtime_error("Invalid Xilinx JTAG-SPI bridge");
+		if (_fpga_family == SPARTAN3_FAMILY) {
+			if (!xc3s_flow_program(&bridge))
+				throw std::runtime_error("Spartan-3 JTAG-SPI bridge configuration failed");
+		} else {
 			program_mem(&bridge);
+		}
 	} catch (std::exception &e) {
 		printError(e.what());
 		throw std::runtime_error(e.what());
@@ -920,6 +931,10 @@ bool Xilinx::dumpFlash_bpi(uint32_t base_addr, uint32_t len)
 
 float Xilinx::get_spiOverJtag_version()
 {
+	/* The Spartan-3 BSCAN primitive only exposes USER1 and USER2. */
+	if (_fpga_family == SPARTAN3_FAMILY)
+		return 1.0f;
+
 	uint8_t jtx[6] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00};
 	uint8_t jrx[7];
 	uint8_t rx[6];
@@ -927,7 +942,10 @@ float Xilinx::get_spiOverJtag_version()
 	uint32_t idcode = _jtag->get_target_device_id();
 
 	/* Select the correct device and its associated USER4 register */
-	if (fpga_list[idcode].family == "virtexusp" &&
+	if (_fpga_family == SPARTAN6_FAMILY) {
+		_jtag->shiftIR(0x1b, _irlen, Jtag::UPDATE_IR); // UG380 Table 10-2
+	}
+	else if (fpga_list[idcode].family == "virtexusp" &&
 			fpga_list[idcode].model == "xcvu7p") {
 		_jtag->shiftIR(get_ircode(_ircode_map, "USER4"), NULL, _irlen);
 	}
@@ -999,8 +1017,14 @@ void Xilinx::program_mem(ConfigBitstreamParser *bitfile)
 	_jtag->shiftIR(get_ircode(_ircode_map, "JPROGRAM"), NULL, _irlen);
 	/* Poll INIT_B (bit 4 of IR capture) until config memory is cleared */
 	tx_buf = get_ircode(_ircode_map, "BYPASS");
+	const auto init_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
 	do {
 		_jtag->shiftIR(tx_buf, rx_buf, _irlen);
+		if (_fpga_family == SPARTAN6_FAMILY && !(rx_buf[0] & 0x10)) {
+			if (std::chrono::steady_clock::now() >= init_deadline)
+				throw std::runtime_error("Spartan-6 configuration INIT timeout");
+			usleep(1000);
+		}
 	} while (!(rx_buf[0] & 0x10));
 	/*
 	 * 8: Move into the RTI state.                        X     0   10,000(1)
@@ -1110,6 +1134,8 @@ void Xilinx::program_mem(ConfigBitstreamParser *bitfile)
 			init, done);
 
 		if (!done) {
+			if (_fpga_family == SPARTAN6_FAMILY)
+				throw std::runtime_error("Spartan-6 configuration DONE is low");
 			read_register("STAT");
 		}
 	}
@@ -1496,11 +1522,12 @@ bool Xilinx::bulk_erase_flash()
 
 bool Xilinx::xc3s_flow_program(ConfigBitstreamParser *bit)
 {
-	int byte_length = bit->getLength() / 8;
-	int burst_len = byte_length / 100;
+	const int byte_length = bit->getLength() / 8;
+	if (byte_length == 0)
+		return false;
+	/* Leave room for the cable to pipeline multiple USB requests per scan. */
+	constexpr int burst_len = 64 * 1024;
 	const uint8_t *data = bit->getData();
-	int tx_len = burst_len * 8;
-	Jtag::tapState_t tx_end = Jtag::SHIFT_DR;
 	ProgressBar progress("Load SRAM", byte_length, 50, _quiet);
 
 	flow_enable();
@@ -1510,9 +1537,18 @@ bool Xilinx::xc3s_flow_program(ConfigBitstreamParser *bit)
 
 	/* wait until memory cleared (DS099 v3.1 fig.30 p.52) */
 	uint8_t tx_buf = BYPASS, rx_buf;
+	const auto init_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
 	do {
 		if (_jtag->shiftIR(&tx_buf, &rx_buf, _irlen) < 0)
 			return false;
+		if (!(rx_buf & 0x10)) {
+			if (std::chrono::steady_clock::now() >= init_deadline) {
+				flow_disable();
+				printError("Spartan-3 configuration INIT timeout");
+				return false;
+			}
+			usleep(1000);
+		}
 	} while (!(rx_buf & 0x10));  // wait until INIT
 
 	if (_jtag->shiftIR(JSHUTDOWN, _irlen) < 0)
@@ -1521,18 +1557,15 @@ bool Xilinx::xc3s_flow_program(ConfigBitstreamParser *bit)
 	if (_jtag->shiftIR(CFG_IN, _irlen) < 0)
 		return false;
 
-	for (int i = 0; byte_length > 0; byte_length-=burst_len, data+=burst_len) {
-		if (burst_len > byte_length) {
-			tx_len = byte_length * 8;
-			tx_end = Jtag::RUN_TEST_IDLE;
-		}
-		if (_jtag->shiftDR(data, NULL, tx_len, tx_end) < 0) {
+	for (int i = 0; i < byte_length; i += burst_len) {
+		const int chunk = std::min(burst_len, byte_length - i);
+		const auto state = i + chunk == byte_length ? Jtag::RUN_TEST_IDLE : Jtag::SHIFT_DR;
+		if (_jtag->shiftDR(data + i, NULL, chunk * 8, state) < 0) {
 			progress.fail();
 			return false;
 		}
 		_jtag->flush();
-		progress.display(i);
-		i+= burst_len;
+		progress.display(i + chunk);
 	}
 	progress.done();
 	_jtag->toggleClk(1);
@@ -1547,20 +1580,17 @@ bool Xilinx::xc3s_flow_program(ConfigBitstreamParser *bit)
 	_jtag->toggleClk(1);
 
 	flow_disable();
-	uint8_t mask = 0x20;  // Done bit
-	uint32_t idcode = _jtag->get_target_device_id();
-	if (fpga_list[idcode].family == "spartan3e") {
-		mask = 0x10;  // ISC done dit
-	}
-	int retry = 100;
+	/* Capture-IR reports DONE in bit 5. Bit 4 is INIT. */
+	const auto done_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
 	do {
 		if (_jtag->shiftIR(&tx_buf, &rx_buf, _irlen) < 0)
 			return false;
-		if (_jtag->shiftDR(data, NULL, 1) < 0)
-			return false;
-	} while (!(rx_buf & mask) && (retry-- > 0));  // wait until mask
-
-	return true;
+		if ((rx_buf & 0x23) == 0x21)
+			return true;
+		usleep(1000);
+	} while (std::chrono::steady_clock::now() < done_deadline);
+	printError("Spartan-3 configuration DONE is low");
+	return false;
 }
 
 void Xilinx::flow_enable()
