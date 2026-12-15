@@ -146,6 +146,7 @@ struct arguments {
 	std::string user_flash;
 	bool epcql1024 = false;
 	bool epcs64 = false;
+	bool svf_preflight = false;
 };
 
 int run_xvc_server(const struct arguments &args, const cable_t &cable,
@@ -192,6 +193,21 @@ int main(int argc, char **argv)
 	int ret = parse_opt(argc, argv, &args, &pins_config);
 	if (ret != 0)
 		return (ret == 1) ? EXIT_SUCCESS : EXIT_FAILURE;
+	if (args.svf_preflight) {
+#ifdef ENABLE_SVF_JTAG
+		try {
+			SVF_jtag svf(nullptr, false, args.freq ? args.freq : 1000000);
+			svf.parse(args.bit_file);
+			std::cout << "SVF DR comparisons: " << svf.dr_comparisons() << std::endl;
+			return EXIT_SUCCESS;
+		} catch (const std::exception &) {
+			return EXIT_FAILURE;
+		}
+#else
+		printError("Support for SVF Jtag was not enabled at compile time");
+		return EXIT_FAILURE;
+#endif
+	}
 
 	if (args.force_terminal_mode)
 		ProgressBar::setForceTerminalMode();
@@ -565,6 +581,7 @@ int main(int argc, char **argv)
 			SVF_jtag svf(jtag, args.verbose);
 			svf.parse(args.bit_file);
 			jtag->flush();
+			std::cout << "SVF DR comparisons: " << svf.dr_comparisons() << std::endl;
 		} catch (const std::exception &e) {
 			delete jtag;
 			return EXIT_FAILURE;
@@ -1456,6 +1473,8 @@ int parse_opt(int argc, char **argv, struct arguments *args,
 			("h,help", "Give this help list")
 			("verify", "Verify write operation (SPI Flash only)",
 				cxxopts::value<bool>(args->verify))
+			("svf-preflight", "Parse an SVF and count target DR comparisons without opening JTAG",
+				cxxopts::value<bool>(args->svf_preflight))
 #ifdef ENABLE_XVC_SERVER
 			("xvc",   "Xilinx Virtual Cable Functions",
 				cxxopts::value<bool>(args->xvc))

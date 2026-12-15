@@ -150,6 +150,12 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 	const uint64_t bits = static_cast<uint64_t>(header.len) + scan.len + trailer.len;
 	if (bits > std::numeric_limits<int>::max())
 		throw std::runtime_error("SVF scan with padding exceeds the JTAG bit limit");
+	const bool compares_dr = !instruction && !scan.tdo.empty() &&
+		(scan.mask.empty() || scan.mask.find_first_not_of('0') != std::string::npos);
+	if (!_jtag) {
+		_dr_comparisons += compares_dr;
+		return;
+	}
 	const size_t bytes = (bits + 7) / 8;
 	const auto end_state = instruction ? _endir : _enddr;
 	std::vector<uint8_t> data, expected, mask, captured;
@@ -225,6 +231,7 @@ void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
 			throw std::runtime_error("SVF masked TDO mismatch");
 		}
 	}
+	_dr_comparisons += compares_dr;
 }
 
 void SVF_jtag::parse_runtest(std::vector<std::string> const &vstr)
@@ -288,7 +295,7 @@ void SVF_jtag::parse_runtest(std::vector<std::string> const &vstr)
 	if (pos != vstr.size())
 		throw std::runtime_error("RUNTEST unexpected arguments");
 
-	const uint32_t hz = _jtag->getClkFreq();
+	const uint32_t hz = _jtag ? _jtag->getClkFreq() : _preflight_hz;
 	if (timed_only && minimum > 0) {
 		const double required = std::ceil(minimum * hz);
 		if (!hz || required > std::numeric_limits<int>::max())
@@ -298,13 +305,16 @@ void SVF_jtag::parse_runtest(std::vector<std::string> const &vstr)
 	if (maximum > 0) {
 		if (!hz || static_cast<double>(clocks) / hz > maximum)
 			throw std::runtime_error("RUNTEST TCK count cannot meet MAXIMUM time");
-		std::cerr << "Warning: RUNTEST MAXIMUM timing cannot be guaranteed over USB" << std::endl;
+		if (_jtag)
+			std::cerr << "Warning: RUNTEST MAXIMUM timing cannot be guaranteed over USB" << std::endl;
 	}
 
 	using Clock = std::chrono::steady_clock;
 	using Seconds = std::chrono::duration<double>;
 	_run_state = run_state;
 	_end_state = end_state;
+	if (!_jtag)
+		return;
 	_jtag->set_state(_run_state);
 	_jtag->flush();
 	const auto start = Clock::now();
@@ -332,6 +342,10 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 				throw std::runtime_error("invalid SVF frequency");
 			limit = std::min(_initial_hz, static_cast<uint32_t>(rate));
 		}
+		if (!_jtag) {
+			_preflight_hz = limit;
+			return;
+		}
 		if (limit == _jtag->getClkFreq())
 			return;
 		// Flush previously queued TCK edges at the old rate.
@@ -341,11 +355,17 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		if (_verbose)
 			std::cout << "SVF TCK " << _jtag->getClkFreq() << " Hz" << std::endl;
 	} else if (!vstr[0].compare("TRST")) {
+		if (vstr.size() != 2)
+			throw std::runtime_error("TRST requires one state");
 		if (_verbose) std::cout << "trst value : " << vstr[1] << std::endl;
 	} else if (!vstr[0].compare("ENDDR")) {
+		if (vstr.size() != 2 || fsm_state.find(vstr[1]) == fsm_state.end())
+			throw std::runtime_error("ENDDR requires a TAP state");
 		if (_verbose) std::cout << "enddr value : " << vstr[1] << std::endl;
 		_enddr = (Jtag::tapState_t)fsm_state[vstr[1]];
 	} else if (!vstr[0].compare("ENDIR")) {
+		if (vstr.size() != 2 || fsm_state.find(vstr[1]) == fsm_state.end())
+			throw std::runtime_error("ENDIR requires a TAP state");
 		if (_verbose) std::cout << "endir value : " << vstr[1] << std::endl;
 		_endir = (Jtag::tapState_t)fsm_state[vstr[1]];
 	} else if (!vstr[0].compare("STATE")) {
@@ -362,6 +382,8 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		if (last != Jtag::TEST_LOGIC_RESET && last != Jtag::RUN_TEST_IDLE &&
 				last != Jtag::PAUSE_IR && last != Jtag::PAUSE_DR)
 			throw std::runtime_error("STATE requires a stable endpoint");
+		if (!_jtag)
+			return;
 		if (path.size() > 1 || last == Jtag::TEST_LOGIC_RESET)
 			_jtag->set_state_path(path);
 		else
@@ -436,13 +458,15 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 	}
 }
 
-SVF_jtag::SVF_jtag(Jtag *jtag, bool verbose):_verbose(verbose), _initial_hz(jtag->getClkFreq()),
+SVF_jtag::SVF_jtag(Jtag *jtag, bool verbose, uint32_t preflight_hz):
+	_jtag(jtag), _verbose(verbose), _initial_hz(jtag ? jtag->getClkFreq() : preflight_hz),
+	_preflight_hz(preflight_hz),
 	_enddr((Jtag::tapState_t)fsm_state["IDLE"]), _endir((Jtag::tapState_t)fsm_state["IDLE"]),
 	_run_state((Jtag::tapState_t)fsm_state["IDLE"]), _end_state((Jtag::tapState_t)fsm_state["IDLE"])
 
 {
-	_jtag = jtag;
-	_jtag->go_test_logic_reset();
+	if (_jtag)
+		_jtag->go_test_logic_reset();
 }
 
 SVF_jtag::~SVF_jtag() {}

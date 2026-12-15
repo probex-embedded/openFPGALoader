@@ -14,9 +14,10 @@
 
 class SVF_jtag {
  public:
-	SVF_jtag(Jtag *jtag, bool verbose);
+	SVF_jtag(Jtag *jtag, bool verbose, uint32_t preflight_hz = 1000000);
 	~SVF_jtag();
 	void parse(std::string filename);
+	uint64_t dr_comparisons() const { return _dr_comparisons; }
 	void setVerbose(bool verbose) {_verbose = verbose;}
 
 	private:
@@ -58,6 +59,8 @@ class SVF_jtag {
 	bool _verbose;
 
 	const uint32_t _initial_hz;
+	uint32_t _preflight_hz;
+	uint64_t _dr_comparisons = 0;
 	Jtag::tapState_t _enddr;
 	Jtag::tapState_t _endir;
 	Jtag::tapState_t _run_state;
