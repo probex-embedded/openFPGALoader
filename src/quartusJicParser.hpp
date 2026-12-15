@@ -6,7 +6,7 @@
 
 class QuartusJicParser : public ConfigBitstreamParser {
  public:
-	enum class Model { Ep4ce22, De10Nano };
+	enum class Model { Ep4ce22, De10Nano, Cyclone10Gx };
 	QuartusJicParser(const std::string &filename, Model model);
 	int parse() override;
 

@@ -15,11 +15,12 @@ QuartusJicParser::QuartusJicParser(const std::string &filename, Model model) :
 int QuartusJicParser::parse()
 {
 	const bool de10 = _model == Model::De10Nano;
-	const uint32_t capacity = (de10 ? 8U : 2U) << 20;
-	const char *expected_fpga = de10 ? "5CSEBA6" : "EP4CE22";
-	const char *expected_flash = de10 ? "EPCS64" : "EPCS16";
+	const bool cyclone10 = _model == Model::Cyclone10Gx;
+	const uint32_t capacity = (cyclone10 ? 128U : de10 ? 8U : 2U) << 20;
+	const char *expected_fpga = cyclone10 ? "10CX220Y" : de10 ? "5CSEBA6" : "EP4CE22";
+	const char *expected_flash = cyclone10 ? "MT25QU01G" : de10 ? "EPCS64" : "EPCS16";
 	const uint8_t page_header[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0,
-		static_cast<uint8_t>(de10 ? 4 : 1), 1, 0};
+		static_cast<uint8_t>(capacity >> 21), 1, 0};
 	const auto *data = reinterpret_cast<const uint8_t *>(_raw_data.data());
 	const size_t size = _raw_data.size();
 	if (size < 20 || std::memcmp(data, "JIC", 4) || ARRAY2INT32((data + 4)) != 0)

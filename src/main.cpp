@@ -780,11 +780,15 @@ int run_xvc_server(const struct arguments &args, const cable_t &cable,
 
 #if defined(USE_LIBFTDI) || defined(ENABLE_PROBEX)
 static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, int read_burst,
-			    ConfigBitstreamParser *image = nullptr)
+			    ConfigBitstreamParser *image = nullptr, uint32_t expected_jedec = 0)
 {
 	SPIFlash flash(&spi, args.unprotect_flash, args.verbose, args.epcql1024);
 	if (args.epcs64 && (!flash.is_epcs() || flash.capacity_bytes() != (8U << 20))) {
 		printError("Expected an EPCS64 Flash with silicon ID 0x16");
+		return EXIT_FAILURE;
+	}
+	if (expected_jedec && flash.jedec_id() != expected_jedec) {
+		printError("Cyclone 10 GX JIC requires an MT25QU01G Flash");
 		return EXIT_FAILURE;
 	}
 	flash.display_status_reg();
@@ -842,6 +846,24 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				}
 				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::Epcs64);
 				return direct_spi_flash(args, spi, 64 * 1024, image.get());
+			} catch (const std::exception &error) {
+				printError(error.what());
+				return EXIT_FAILURE;
+			}
+		}
+		const auto dot = args.bit_file.find_last_of('.');
+		const auto extension = args.file_type.empty() && dot != std::string::npos ?
+			args.bit_file.substr(dot + 1) : args.file_type;
+		if (extension == "jic" && !args.detect && !args.detect_flash && args.prg_type != Device::RD_FLASH) {
+			try {
+				if (board || args.offset || args.epcql1024 || args.unprotect_flash ||
+					args.protect_flash || args.bulk_erase_flash || args.enable_quad || args.disable_quad ||
+					args.prg_type != Device::WR_FLASH)
+					throw std::runtime_error("Cyclone 10 GX JIC requires direct SPI write at offset zero");
+				QuartusJicParser image(args.bit_file, QuartusJicParser::Model::Cyclone10Gx);
+				image.parse();
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::Nor);
+				return direct_spi_flash(args, spi, 64 * 1024, &image, 0x20bb21);
 			} catch (const std::exception &error) {
 				printError(error.what());
 				return EXIT_FAILURE;
