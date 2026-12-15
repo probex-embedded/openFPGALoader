@@ -939,19 +939,29 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				return EXIT_FAILURE;
 			}
 		}
-		const bool logos2_50h = args.board == "pg2l50h_fbg484_serial";
-		const bool logos2 = logos2_50h || args.board == "pg2l100h_fbg676_serial";
-		if (logos2 || args.board == "pgl22g_mbg324_sspi") {
+		const struct PangoSerialProfile {
+			const char *board;
+			const char *name;
+			const char *device;
+			const char *package;
+			uint32_t idcode;
+			bool logos2;
+		} pango_profiles[] = {
+			{"pgl22g_mbg324_sspi", "PGL22G-MBG324", "Logos-PGL22G-", "-MBG324", 0x00303899U, false},
+			{"pg2l50h_fbg484_serial", "PG2L50H-FBG484", "Logos2-PG2L50H-", "-FBG484", 0x00601899U, true},
+			{"pg2l100h_fbg676_serial", "PG2L100H-FBG676", "Logos2-PG2L100H-", "-FBG676", 0x00602899U, true},
+			{"pg2l200h_fbb676_serial", "PG2L200H-FBB676", "Logos2-PG2L200H-", "-FBB676", 0x00603899U, true},
+		};
+		const auto pango = std::find_if(std::begin(pango_profiles), std::end(pango_profiles),
+			[&args](const PangoSerialProfile &profile) { return args.board == profile.board; });
+		if (pango != std::end(pango_profiles)) {
 			try {
 				if (args.prg_type != Device::WR_SRAM || extension != "sbit" ||
 				    args.detect || args.detect_flash || args.pin_config || args.offset ||
 				    args.enable_quad || args.disable_quad || args.unprotect_flash ||
 				    args.protect_flash || args.bulk_erase_flash || args.freq > 1000000U)
 					throw std::runtime_error("ProbeX: Pango serial mode requires .sbit SRAM configuration at up to 1 MHz");
-				const char *name = logos2 ? (logos2_50h ? "PG2L50H-FBG484" : "PG2L100H-FBG676") : "PGL22G-MBG324";
-				const char *family = logos2 ? (logos2_50h ? "Logos2-PG2L50H-" : "Logos2-PG2L100H-") : "Logos-PGL22G-";
-				const std::string package = logos2 ? (logos2_50h ? "-FBG484" : "-FBG676") : "-MBG324";
-				const uint32_t idcode = logos2 ? (logos2_50h ? 0x00601899U : 0x00602899U) : 0x00303899U;
+				const bool logos2 = pango->logos2;
 
 				RawParser bit(args.bit_file, false);
 				constexpr unsigned payload_start = 0x664;
@@ -965,10 +975,10 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				const unsigned length = bit.getLength() / 8 - payload_start;
 				const std::string header(reinterpret_cast<const char *>(data), 256);
 				if (word(data + payload_start - 4) != length || length % 4 ||
-				    header.find(family) == std::string::npos ||
-				    header.find(package + '\0') == std::string::npos ||
+				    header.find(pango->device) == std::string::npos ||
+				    header.find(std::string(pango->package) + '\0') == std::string::npos ||
 				    word(data + payload_start) != 0xffffffffU)
-					throw std::runtime_error(std::string("ProbeX: expected a ") + name + " PDS .sbit");
+					throw std::runtime_error(std::string("ProbeX: expected a ") + pango->name + " PDS .sbit");
 				data += payload_start;
 				bool have_sync = false, have_id = false, have_control = false;
 				for (unsigned i = 0; i < 1020 && !have_control; i += 4) {
@@ -976,7 +986,7 @@ int spi_comm(struct arguments args, const cable_t &cable,
 					if (packet == 0x01332d94U)
 						have_sync = true;
 					if (have_sync && packet == 0xa8400001U) {
-						have_id = (word(data + i + 4) & 0x0fffffffU) == idcode;
+						have_id = (word(data + i + 4) & 0x0fffffffU) == pango->idcode;
 						i += 4;
 					} else if (have_id && packet == 0xa8c00001U) {
 						if (!logos2 && (word(data + i + 4) & 0x10U))
@@ -992,7 +1002,7 @@ int spi_comm(struct arguments args, const cable_t &cable,
 					spi.configureLogos2Serial(data, length);
 				else
 					spi.configurePgl22g(data, length);
-				printSuccess(std::string(name) + " configuration complete (INIT and DONE high)");
+				printSuccess(std::string(pango->name) + " configuration complete (INIT and DONE high)");
 				return EXIT_SUCCESS;
 			} catch (const std::exception &error) {
 				printError(error.what());
