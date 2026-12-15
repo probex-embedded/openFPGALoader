@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "cable.hpp"
 #ifdef ENABLE_COLOGNECHIP_SUPPORT
 #include "colognechip.hpp"
+#include "colognechipCfgParser.hpp"
 #endif
 #include "common.hpp"
 #include "cxxopts.hpp"
@@ -777,7 +779,8 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				RawParser bit(args.bit_file, false);
 				if (bit.parse() != EXIT_SUCCESS || bit.getLength() == 0)
 					throw std::runtime_error("ProbeX: cannot read iCE40 bitstream");
-				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, true);
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num,
+					      ProbeXSpi::Use::Ice40);
 				spi.configureIce40(bit.getData(), bit.getLength() / 8);
 				printSuccess("iCE40 configuration complete (CDONE high)");
 				return EXIT_SUCCESS;
@@ -786,6 +789,35 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				return EXIT_FAILURE;
 			}
 		}
+#ifdef ENABLE_COLOGNECHIP_SUPPORT
+		if (board && board->manufacturer == "colognechip" && args.prg_type == Device::WR_SRAM) {
+			if (args.pin_config || args.detect || args.detect_flash || args.enable_quad || args.disable_quad) {
+				printError("ProbeX: GateMate SRAM configuration uses fixed SPI and configuration pins");
+				return EXIT_FAILURE;
+			}
+			try {
+				const auto type = args.file_type.empty() ?
+					args.bit_file.substr(args.bit_file.find_last_of('.') + 1) : args.file_type;
+				std::unique_ptr<ConfigBitstreamParser> bit;
+				if (type == "cfg")
+					bit = std::make_unique<CologneChipCfgParser>(args.bit_file);
+				else if (type == "bit")
+					bit = std::make_unique<RawParser>(args.bit_file, false);
+				else
+					throw std::runtime_error("ProbeX: GateMate SRAM requires a .cfg or .bit file");
+				if (bit->parse() != EXIT_SUCCESS || bit->getLength() == 0)
+					throw std::runtime_error("ProbeX: invalid or empty GateMate bitstream");
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num,
+					      ProbeXSpi::Use::GateMate);
+				spi.configureGateMate(bit->getData(), bit->getLength() / 8U);
+				printSuccess("GateMate SPI configuration complete");
+				return EXIT_SUCCESS;
+			} catch (const std::exception &e) {
+				printError(e.what());
+				return EXIT_FAILURE;
+			}
+		}
+#endif
 		if (args.pin_config || (board && (board->manufacturer != "none" || board->reset_pin)) ||
 		    args.prg_type == Device::WR_SRAM || args.enable_quad || args.disable_quad) {
 			printError("ProbeX: direct SPI uses fixed pins and a directly accessible single-lane SPI NOR");

@@ -7,8 +7,10 @@
 
 class ProbeXSpi : public FlashInterface, private ProbeXUsb {
  public:
+	enum class Use { Nor, Ice40, GateMate };
+
 	ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
-		  bool ice40 = false);
+		  Use use = Use::Nor);
 	~ProbeXSpi() override;
 
 	int spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len) override;
@@ -16,6 +18,7 @@ class ProbeXSpi : public FlashInterface, private ProbeXUsb {
 	int spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond, uint32_t timeout, bool verbose = false) override;
 
 	void configureIce40(const uint8_t *data, uint32_t length);
+	void configureGateMate(const uint8_t *data, uint32_t length);
 
  private:
 	void transfer(const uint8_t *command_byte, const uint8_t *tx, uint8_t *rx, uint32_t len,

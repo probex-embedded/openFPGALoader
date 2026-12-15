@@ -23,7 +23,7 @@ constexpr unsigned transfer_header = 4; // V2 body prefix, excluding opcode.
 }
 
 ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const std::string &serial,
-		     bool ice40)
+		     Use use)
 	: ProbeXUsb(verbose, cable, serial)
 {
 	const auto hello = command(0, {1, 2, 2, 0, 0xf4, 0x1f}, 15);
@@ -44,9 +44,10 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	const auto caps = command(spi, {get_caps}, 18);
 	const unsigned min_hz = probexLoad32(&caps[6]);
 	const unsigned max_hz = probexLoad32(&caps[10]);
+	const bool ice40 = use == Use::Ice40;
 	const uint8_t mode = ice40 ? 3 : 0;
-	if (ice40 && !(caps[4] & 0x08))
-		throw std::runtime_error("ProbeX: iCE40 configuration GPIO is unavailable");
+	if (use != Use::Nor && !(caps[4] & 0x08))
+		throw std::runtime_error("ProbeX: SPI configuration GPIO is unavailable");
 	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & (1U << mode)) ||
 	    (caps[4] & 0x07) != 0x07 || !min_hz || max_hz < min_hz)
 		throw std::runtime_error("ProbeX: invalid SPI capabilities");
@@ -175,6 +176,29 @@ void ProbeXSpi::configureIce40(const uint8_t *data, uint32_t length)
 
 	transfer(nullptr, nullptr, nullptr, 7, true);
 	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
+}
+
+void ProbeXSpi::configureGateMate(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+
+	// Keep CS# inactive while the FPGA enters SPI slave mode.
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(500us);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: GateMate configuration status stayed high in reset");
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(500us);
+	transfer(nullptr, data, nullptr, length);
+
+	// The fixture supplies CFG_DONE && CFG_FAILED_N on the status input.
+	const auto deadline = std::chrono::steady_clock::now() + 500ms;
+	do {
+		if (command(spi, {config_io}, 3)[2] == 1)
+			return;
+		std::this_thread::sleep_for(500us);
+	} while (std::chrono::steady_clock::now() < deadline);
+	throw std::runtime_error("ProbeX: GateMate configuration did not report success");
 }
 
 int ProbeXSpi::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len)
