@@ -30,7 +30,7 @@ ProbeXJtag::ProbeXJtag(uint32_t hz, int8_t verbose, const cable_t &cable, const 
 	const auto hello = command(control, {1, 2, 2, 0, 0xf4, 0x1f}, 15);
 	if (hello[2] != 2)
 		throw std::runtime_error("ProbeX: USB protocol V2 required");
-	const auto info = command(raw_jtag, {1, 1}, 42);
+	const auto info = command(raw_jtag, {1}, 42);
 	const unsigned limit = std::min(max_payload, load16(&hello[5]));
 	if (limit < 8 || !(load32(&info[6]) & 1))
 		throw std::runtime_error("ProbeX: packed Raw JTAG unavailable");
@@ -79,9 +79,9 @@ int ProbeXJtag::setClkFreq(uint32_t hz)
 		throw std::runtime_error("ProbeX: reconnect with a lower --freq to avoid resetting the live TAP");
 	if (_scanned || rate == _clkHZ)
 		return _clkHZ;
-	const auto reply = command(control, {0x21, 1, uint8_t(rate), uint8_t(rate >> 8),
-					     uint8_t(rate >> 16), uint8_t(rate >> 24)}, 11);
-	if (reply[2] != 1 || load32(&reply[7]) != rate)
+	const auto reply = command(control, {0x21, 1, 0, 0, 0, uint8_t(rate), uint8_t(rate >> 8),
+					     uint8_t(rate >> 16), uint8_t(rate >> 24)}, 14);
+	if (reply[2] != 1 || load32(&reply[10]) != rate)
 		throw std::runtime_error("ProbeX: unexpected JTAG clock response");
 	return _clkHZ = rate;
 }

@@ -496,7 +496,7 @@ int main(int argc, char **argv)
 			}
 		} else {
 			index = args.index_chain;
-			if (index > found) {
+			if (index >= found) {
 				printError("wrong index for device in JTAG chain");
 				delete(jtag);
 				return EXIT_FAILURE;
