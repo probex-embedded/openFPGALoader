@@ -244,6 +244,10 @@ int main(int argc, char **argv)
 		 */
 		if (args.freq == 0)
 			args.freq = board->default_freq;
+		if (args.board == "avant_e70_evn" && args.freq > 25000000U) {
+			printError("Avant-E70 JTAG supports up to 25 MHz");
+			return EXIT_FAILURE;
+		}
 		if (args.board == "machxo5_25_evn" && args.freq > 25000000U) {
 			printError("MachXO5-NX JTAG supports up to 25 MHz");
 			return EXIT_FAILURE;

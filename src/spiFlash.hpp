@@ -41,6 +41,7 @@ class FlashDataSection {
 class SPIFlash {
 	public:
 		SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose);
+		uint32_t jedec_id() const { return _jedec_id >> 8; }
 		/* power */
 		virtual void power_up();
 		virtual void power_down();
@@ -158,6 +159,7 @@ class SPIFlash {
 	private:
 		bool prepare_flash(const int base_addr, const int len);
 		bool at25ff041a_unprotected(uint8_t sr1);
+		bool w25q512jv_uses_bp_protection();
 
 	public:
 		/*!
@@ -182,7 +184,7 @@ class SPIFlash {
 		bool _unprotect; /**< allows to unprotect memory before write */
 		bool _must_relock;
 		uint8_t _status;
-		bool _addr_4b_mode; /**< 4-byte address mode: 4-byte address for all instructions */
+		bool _use_4b_opcodes; /**< Use dedicated four-byte address commands at all addresses. */
 };
 
 #endif  // SRC_SPIFLASH_HPP_
