@@ -153,6 +153,7 @@ static std::map <std::string, target_board_t> board_list = {
 	JTAG_BOARD("colorlight-i5",   "",                     "cmsisdap",     SPI_FLASH, 0, 0, CABLE_DEFAULT),
 	JTAG_BOARD("colorlight-i9",   "",                     "cmsisdap",     SPI_FLASH, 0, 0, CABLE_DEFAULT),
 	JTAG_BOARD("colorlight-i9+",  "xc7a50tfgg484",        "",             SPI_FLASH, 0, 0, CABLE_DEFAULT),
+	JTAG_BOARD("certus_n2_ct20", "LN2-CT-20", "probex", SPI_FLASH, 0, 0, CABLE_MHZ(1)),
 	JTAG_BOARD("avant_e70_evn", "LAV-AT-E70", "probex", SPI_FLASH, 0, 0, CABLE_MHZ(1)),
 	JTAG_BOARD("machxo5_25_evn", "LFMXO5-25", "probex", SPI_FLASH, 0, 0, CABLE_MHZ(1)),
 	JTAG_BOARD("crosslinknx_evn", "",                     "ft2232",       SPI_FLASH, 0, 0, CABLE_MHZ(1)),

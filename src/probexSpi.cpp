@@ -2,6 +2,7 @@
 #include "probexSpi.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -254,6 +255,84 @@ void ProbeXSpi::configureSlg47910(const uint8_t *data, uint32_t length)
 		std::this_thread::sleep_for(500us);
 	} while (std::chrono::steady_clock::now() < deadline);
 	throw std::runtime_error("ProbeX: SLG47910 CONFIG stayed low after download");
+}
+
+void ProbeXSpi::configureLatticeTarget(uint32_t idcode, const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+	const auto set_selected = [&](bool selected) {
+		command(spi, {shift_bytes, selected ? begin : end, 0, 0, 0}, 2);
+	};
+	const auto write_command = [&](const std::array<uint8_t, 4> &bytes, bool selected = false) {
+		transfer(nullptr, bytes.data(), nullptr, bytes.size(), selected);
+	};
+	const auto read_word = [&](const std::array<uint8_t, 4> &bytes) {
+		set_selected(true);
+		write_command(bytes, true);
+		// The target returns at least one FF, a zero start byte, then four MSB-first bytes.
+		const auto deadline = std::chrono::steady_clock::now() + 100ms;
+		bool padding_seen = false;
+		bool data_started = false;
+		unsigned received = 0;
+		uint32_t word = 0;
+		std::array<uint8_t, 16> sample{};
+		do {
+			transfer(nullptr, nullptr, sample.data(), sample.size(), true);
+			for (uint8_t value : sample) {
+				if (data_started) {
+					word = (word << 8) | value;
+					if (++received == 4) {
+						set_selected(false);
+						return word;
+					}
+				} else if (value == 0xff) {
+					padding_seen = true;
+				} else if (value == 0 && padding_seen) {
+					data_started = true;
+				} else {
+					set_selected(false);
+					throw std::runtime_error("ProbeX: Lattice Target SPI reply has an invalid start byte");
+				}
+			}
+		} while (std::chrono::steady_clock::now() < deadline);
+		set_selected(false);
+		throw std::runtime_error("ProbeX: Lattice Target SPI reply timeout");
+	};
+
+	// CFGMODE is strapped low on the fixture. PROGRAMN and DONE use config GPIO.
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(100us);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: Lattice DONE stayed high during PROGRAMN reset");
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(50ms);
+	if (read_word({0x01, 0x01, 0, 0}) != idcode)
+		throw std::runtime_error("ProbeX: Lattice Target SPI IDCODE mismatch");
+
+	write_command({0x80, 0, 0x0c, 1}); // PROG_ENABLE, CRAM and INIT only.
+	set_selected(true);
+	write_command({0x05, 0, 0, 0}, true);
+	transfer(nullptr, data, nullptr, length, true);
+	set_selected(false);
+
+	const auto deadline = std::chrono::steady_clock::now() + 1s;
+	while (read_word({0x7b, 0, 0, 0}) & 0x0e) {
+		if (std::chrono::steady_clock::now() >= deadline)
+			throw std::runtime_error("ProbeX: Lattice Target SPI did not return to command mode");
+		std::this_thread::sleep_for(1ms);
+	}
+	// Internal DONE and INITN high, configuration errors and BUSY clear.
+	const uint32_t status = read_word({0x01, 0x07, 0, 0});
+	if ((status & 0xffe01c8e) != 0x480)
+		throw std::runtime_error("ProbeX: Lattice Target SPI configuration status failed: " + std::to_string(status));
+	write_command({0x80, 0, 0x0e, 0});
+	const auto wakeup_deadline = std::chrono::steady_clock::now() + 1s;
+	do {
+		if (command(spi, {config_io}, 3)[2] == 1)
+			return;
+		std::this_thread::sleep_for(1ms);
+	} while (std::chrono::steady_clock::now() < wakeup_deadline);
+	throw std::runtime_error("ProbeX: Lattice DONE stayed low after PROG_DISABLE");
 }
 
 int ProbeXSpi::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len)

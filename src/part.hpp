@@ -468,6 +468,7 @@ static std::map <uint32_t, fpga_model> fpga_list = {
 	{0x310F1043, {"lattice", "CertusNX", "LFD2NX-40", 8}},
 
 	/* Lattice MachXO5-NX */
+	{0x210A2043, {"lattice", "CertusN2", "LN2-CT-20", 8}},
 	{0x710A4043, {"lattice", "AvantE70", "LAV-AT-E70", 8}},
 	{0x010F7043, {"lattice", "MachXO5NX", "LFMXO5-25", 8}},
 

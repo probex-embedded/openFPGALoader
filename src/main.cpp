@@ -244,8 +244,9 @@ int main(int argc, char **argv)
 		 */
 		if (args.freq == 0)
 			args.freq = board->default_freq;
-		if (args.board == "avant_e70_evn" && args.freq > 25000000U) {
-			printError("Avant-E70 JTAG supports up to 25 MHz");
+		if (!args.spi && (args.board == "avant_e70_evn" || args.board == "certus_n2_ct20") &&
+				args.freq > 25000000U) {
+			printError("Lattice sysCONFIG JTAG supports up to 25 MHz");
 			return EXIT_FAILURE;
 		}
 		if (args.board == "machxo5_25_evn" && args.freq > 25000000U) {
@@ -850,6 +851,27 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			}
 		}
 #endif
+		if ((args.board == "avant_e70_evn" || args.board == "certus_n2_ct20") &&
+				args.prg_type == Device::WR_SRAM) {
+			try {
+				const auto type = args.file_type.empty() ?
+					args.bit_file.substr(args.bit_file.find_last_of('.') + 1) : args.file_type;
+				if (type != "bin" || args.pin_config || args.detect || args.detect_flash ||
+						args.enable_quad || args.disable_quad)
+					throw std::runtime_error("ProbeX: Lattice Target SPI requires a raw configuration .bin image");
+				RawParser bit(args.bit_file, false);
+				if (bit.parse() != EXIT_SUCCESS || bit.getLength() <= 0)
+					throw std::runtime_error("ProbeX: invalid or empty Lattice configuration image");
+				const uint32_t idcode = args.board == "certus_n2_ct20" ? 0x210a2043 : 0x710a4043;
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::LatticeTarget);
+				spi.configureLatticeTarget(idcode, bit.getData(), bit.getLength() / 8U);
+				printSuccess("Lattice Target SPI configuration complete (DONE high)");
+				return EXIT_SUCCESS;
+			} catch (const std::exception &error) {
+				printError(error.what());
+				return EXIT_FAILURE;
+			}
+		}
 		if (args.board == "slg47910") {
 			try {
 				const auto type = args.file_type.empty() ?

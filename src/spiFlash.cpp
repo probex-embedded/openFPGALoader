@@ -86,6 +86,7 @@
 #define FLASH_ULBPR 0x98
 
 constexpr uint32_t at25ff041a_jedec = 0x1f4408;
+constexpr uint32_t mx25um51245g_jedec = 0xc2803a;
 
 static bool is_w25q512jv(uint32_t jedec)
 {
@@ -100,7 +101,7 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose):
 	reset();
 	power_up();
 	read_id();
-	_use_4b_opcodes = is_w25q512jv(_jedec_id >> 8);
+	_use_4b_opcodes = is_w25q512jv(jedec_id()) || jedec_id() == mx25um51245g_jedec;
 
 	/* A Micron flash larger than 16MB leaves reset in the address mode set
 	 * by its nonvolatile configuration register, and Intel Active Serial
@@ -125,7 +126,7 @@ int SPIFlash::bulk_erase(bool verbose, bool skip_bp_check)
 	if (!skip_bp_check && (_jedec_id >> 8) == at25ff041a_jedec &&
 	    !at25ff041a_unprotected(read_status_reg()))
 		return -1;
-	if (is_w25q512jv(_jedec_id >> 8) && !w25q512jv_uses_bp_protection())
+	if (!supports_block_protection())
 		return -1;
 	if (!skip_bp_check) {
 		if (verbose)
@@ -414,8 +415,18 @@ bool SPIFlash::at25ff041a_unprotected(uint8_t sr1)
 	return true;
 }
 
-bool SPIFlash::w25q512jv_uses_bp_protection()
+bool SPIFlash::supports_block_protection()
 {
+	if (jedec_id() == mx25um51245g_jedec) {
+		uint8_t security = 0;
+		if (_spi->spi_put(0x2b, nullptr, &security, 1) != 0 || (security & 0x80)) {
+			printError("MX25UM51245G: cannot erase or program with WPSEL set or unreadable");
+			return false;
+		}
+		return true;
+	}
+	if (!is_w25q512jv(jedec_id()))
+		return true;
 	uint8_t sr2 = 0, sr3 = 0;
 	if (_spi->spi_put(FLASH_RDCR, nullptr, &sr2, 1) != 0 ||
 			_spi->spi_put(0x15, nullptr, &sr3, 1) != 0 ||
@@ -462,7 +473,7 @@ bool SPIFlash::prepare_flash(const int base_addr, const int len)
 		// if device has block protect
 		if ((_jedec_id >> 8) == at25ff041a_jedec)
 			return at25ff041a_unprotected(_status);
-		if (is_w25q512jv(_jedec_id >> 8) && !w25q512jv_uses_bp_protection())
+		if (!supports_block_protection())
 			return false;
 		if (_flash_model->bp_len != 0) {
 			/* compute protected area */
@@ -1216,8 +1227,8 @@ std::map<std::string, uint32_t> SPIFlash::bp_to_len(uint8_t bp, uint8_t tb)
 	uint16_t nr_sectors = (1 << (tmp-1));
 	printf("nr_sectors : %d\n", nr_sectors);
 	uint32_t len = nr_sectors * 0x10000;
-	if (is_w25q512jv(_jedec_id >> 8))
-		len = std::min(len, _flash_model->nr_sector * 0x10000U);
+	if (is_w25q512jv(jedec_id()) || jedec_id() == mx25um51245g_jedec)
+		len = std::min(len, capacity_bytes());
 	if (tb == 1) {
 		protect_area["start"] = 0;
 		protect_area["end"] = len - 1;

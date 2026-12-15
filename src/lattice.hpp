@@ -74,7 +74,7 @@ class Lattice: public Device, FlashInterface {
 			ECP3_FAMILY,
 			MACHXO3LF_FAMILY,
 			MACHXO5_FAMILY,
-			AVANT_E70_FAMILY,
+			KEYED_SYSCONFIG_FAMILY,
 			UNKNOWN_FAMILY = 999
 		};
 
@@ -95,7 +95,7 @@ class Lattice: public Device, FlashInterface {
 		bool verifyFlashPages(const std::vector<std::string> &data, uint8_t command);
 		bool program_extFlash(unsigned int offset, bool unprotect_flash);
 		bool program_machxo5_flash(uint32_t offset, bool unprotect);
-		bool program_avant_e70_flash(uint32_t offset, bool unprotect);
+		bool program_keyed_sysconfig_flash(uint32_t offset, bool unprotect);
 		bool open_machxo5_flash();
 		void close_machxo5_flash();
 		void read_machxo5_flash(uint32_t address, uint8_t *data, uint32_t length);

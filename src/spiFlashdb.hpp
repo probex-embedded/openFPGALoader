@@ -667,6 +667,22 @@ static std::map <uint32_t, flash_t> flash_list = {
 		.quad_mask = (1 << 6),
 		.global_lock = false,
 	}},
+	{0xc2803a, {
+		.manufacturer = "Macronix",
+		.model = "MX25UM51245G",
+		.nr_sector = 1024,
+		.sector_erase = true,
+		.subsector_erase = true,
+		.has_extended = false,
+		.tb_otp = false,
+		.tb_offset = (1 << 3),
+		.tb_register = CONFR,
+		.bp_len = 4,
+		.bp_offset = {(1 << 2), (1 << 3), (1 << 4), (1 << 5)},
+		.quad_register = NONER,
+		.quad_mask = 0,
+		.global_lock = false,
+	}},
 	{0xc84015, {
 		/* https://www.gigadevice.com/product/flash/spi-nor-flash/gd25q16c */
 		.manufacturer = "GigaDevice",

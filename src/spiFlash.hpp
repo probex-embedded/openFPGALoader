@@ -42,6 +42,7 @@ class SPIFlash {
 	public:
 		SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose);
 		uint32_t jedec_id() const { return _jedec_id >> 8; }
+		uint32_t capacity_bytes() const { return _flash_model ? _flash_model->nr_sector * 65536U : 0; }
 		/* power */
 		virtual void power_up();
 		virtual void power_down();
@@ -159,7 +160,7 @@ class SPIFlash {
 	private:
 		bool prepare_flash(const int base_addr, const int len);
 		bool at25ff041a_unprotected(uint8_t sr1);
-		bool w25q512jv_uses_bp_protection();
+		bool supports_block_protection();
 
 	public:
 		/*!

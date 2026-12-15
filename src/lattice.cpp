@@ -235,10 +235,10 @@ Lattice::Lattice(Jtag *jtag, const std::string filename, const std::string &file
 		_fpga_family = ECP3_FAMILY;
 	} else if (family == "ECP5") {
 		_fpga_family = ECP5_FAMILY;
-	} else if (family == "AvantE70") {
-		_fpga_family = AVANT_E70_FAMILY;
+	} else if (family == "AvantE70" || family == "CertusN2") {
+		_fpga_family = KEYED_SYSCONFIG_FAMILY;
 		if (_jtag->getClkFreq() > 25000000)
-			throw std::runtime_error("Avant-E70 JTAG supports up to 25 MHz");
+			throw std::runtime_error("Lattice sysCONFIG JTAG supports up to 25 MHz");
 	} else if (family == "MachXO5NX") {
 		_fpga_family = MACHXO5_FAMILY;
 		if (_jtag->getClkFreq() > 25000000)
@@ -331,8 +331,8 @@ bool Lattice::preload()
 
 bool Lattice::program_mem()
 {
-	if (_fpga_family == AVANT_E70_FAMILY) {
-		printError("Avant-E70 CRAM uses a Radiant Fast Configuration SVF over ProbeX Raw JTAG");
+	if (_fpga_family == KEYED_SYSCONFIG_FAMILY) {
+		printError("Lattice sysCONFIG CRAM uses a Radiant Fast Configuration SVF over ProbeX Raw JTAG");
 		return false;
 	}
 	bool err;
@@ -911,15 +911,15 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 
 bool Lattice::prepare_flash_access()
 {
-	if (_fpga_family == AVANT_E70_FAMILY) {
+	if (_fpga_family == KEYED_SYSCONFIG_FAMILY) {
 		if (_jtag->get_devices_list().size() != 1) {
-			printError("Avant-E70 native SPI bridge requires a single TAP");
+			printError("Lattice sysCONFIG native SPI bridge requires a single TAP");
 			return false;
 		}
 		if (readStatusReg() & (UINT64_C(1) << 57)) { // STATUS1[25]: JTAG bridge lock.
 			_jtag->go_test_logic_reset();
 			_jtag->flush();
-			printError("Avant-E70 JTAG to SPI bridge is locked");
+			printError("Lattice sysCONFIG JTAG to SPI bridge is locked");
 			return false;
 		}
 		// FPGA-TN-02299: Update-DR with this key connects the controller SPI port.
@@ -957,7 +957,7 @@ bool Lattice::prepare_flash_access()
 
 bool Lattice::post_flash_access()
 {
-	if (_fpga_family == AVANT_E70_FAMILY) {
+	if (_fpga_family == KEYED_SYSCONFIG_FAMILY) {
 		_jtag->go_test_logic_reset();
 		_jtag->flush();
 		return true;
@@ -1015,7 +1015,7 @@ bool Lattice::post_flash_access()
 }
 void Lattice::reset()
 {
-	if (_fpga_family == AVANT_E70_FAMILY) {
+	if (_fpga_family == KEYED_SYSCONFIG_FAMILY) {
 		_jtag->shiftIR(REFRESH, 8, Jtag::RUN_TEST_IDLE);
 		_jtag->go_test_logic_reset();
 		_jtag->flush();
@@ -1233,10 +1233,25 @@ bool Lattice::detect_flash()
 
 bool Lattice::dumpFlash(uint32_t base_addr, uint32_t len)
 {
-	if (_fpga_family == AVANT_E70_FAMILY &&
-			(!len || base_addr >= avant_e70_flash_capacity || len > avant_e70_flash_capacity - base_addr)) {
-		printError("Avant-E70 Flash read range exceeds 64 MiB");
-		return false;
+	if (_fpga_family == KEYED_SYSCONFIG_FAMILY) {
+		if (_jtag->get_target_device_id() == 0x710a4043 &&
+				(!len || base_addr >= avant_e70_flash_capacity || len > avant_e70_flash_capacity - base_addr)) {
+			printError("Avant-E70 Flash read range exceeds 64 MiB");
+			return false;
+		}
+		if (!prepare_flash_access())
+			return false;
+		bool ok = false;
+		try {
+			SPIFlash flash(this, false, _spif_verbose);
+			const auto capacity = flash.capacity_bytes();
+			if (!len || base_addr >= capacity || len > capacity - base_addr)
+				throw std::runtime_error("Lattice sysCONFIG Flash read range exceeds detected capacity");
+			ok = flash.dump(_filename, base_addr, len, _spif_rd_burst);
+		} catch (const std::exception &error) {
+			printError(error.what());
+		}
+		return post_flash_access() && ok;
 	}
 	if (_fpga_family != MACHXO5_FAMILY)
 		return FlashInterface::dump(base_addr, len);
@@ -1399,12 +1414,14 @@ bool Lattice::program_machxo5_flash(uint32_t offset, bool unprotect)
 	return configured;
 }
 
-bool Lattice::program_avant_e70_flash(uint32_t offset, bool unprotect)
+bool Lattice::program_keyed_sysconfig_flash(uint32_t offset, bool unprotect)
 {
+	const bool is_avant = _jtag->get_target_device_id() == 0x710a4043;
+	const uint32_t address_limit = is_avant ? avant_e70_flash_capacity : INT32_MAX;
 	std::vector<FlashDataSection> sections;
 	if (_file_extension == "mcs") {
 		if (offset != 0) {
-			printError("Avant-E70 .mcs uses absolute Flash addresses");
+			printError("Lattice sysCONFIG .mcs uses absolute Flash addresses");
 			return false;
 		}
 		McsParser image(_filename, false, _verbose);
@@ -1418,11 +1435,11 @@ bool Lattice::program_avant_e70_flash(uint32_t offset, bool unprotect)
 		sections.emplace_back(offset);
 		sections.back().append(image.getData(), image.getLength() / 8U);
 	} else {
-		printError("Avant-E70 Flash requires an addressed .mcs or raw Flash .bin image");
+		printError("Lattice sysCONFIG Flash requires an addressed .mcs or raw Flash .bin image");
 		return false;
 	}
 	if (sections.empty()) {
-		printError("Avant-E70 Flash image is empty");
+		printError("Lattice sysCONFIG Flash image is empty");
 		return false;
 	}
 	std::sort(sections.begin(), sections.end(), [](const auto &a, const auto &b) {
@@ -1431,9 +1448,10 @@ bool Lattice::program_avant_e70_flash(uint32_t offset, bool unprotect)
 	uint32_t previous_end = 0;
 	for (const auto &section : sections) {
 		const uint32_t address = section.getStartAddr();
-		if (!section.getLength() || address < previous_end || address >= avant_e70_flash_capacity ||
-				section.getLength() > avant_e70_flash_capacity - address) {
-			printError("Avant-E70 image overlaps or exceeds the 64 MiB boot Flash");
+		if (!section.getLength() || address < previous_end || address >= address_limit ||
+				section.getLength() > address_limit - address) {
+			printError(is_avant ? "Avant-E70 image overlaps or exceeds the 64 MiB boot Flash" :
+				"Certus-N2 Flash image sections overlap or exceed address space");
 			return false;
 		}
 		previous_end = section.getCurrentAddr();
@@ -1444,8 +1462,10 @@ bool Lattice::program_avant_e70_flash(uint32_t offset, bool unprotect)
 	bool ok = true;
 	try {
 		SPIFlash flash(this, unprotect, _spif_verbose);
-		if (flash.jedec_id() != 0xef4020 && flash.jedec_id() != 0xef7020)
+		if (is_avant && flash.jedec_id() != 0xef4020 && flash.jedec_id() != 0xef7020)
 			throw std::runtime_error("Avant-E70 expected a W25Q512JV boot Flash");
+		if (previous_end > flash.capacity_bytes())
+			throw std::runtime_error("Lattice sysCONFIG image exceeds detected Flash capacity");
 		constexpr uint32_t sector_size = 4096;
 		std::array<uint8_t, sector_size> edge;
 		for (const auto &section : sections) {
@@ -1464,13 +1484,13 @@ bool Lattice::program_avant_e70_flash(uint32_t offset, bool unprotect)
 					length = sector_size;
 					consumed = std::min(left, sector_size - tail);
 					if (flash.read(base, edge.data(), sector_size) != 0)
-						throw std::runtime_error("Avant-E70 could not read the adjacent Flash bytes");
+						throw std::runtime_error("Lattice sysCONFIG could not read the adjacent Flash bytes");
 					std::copy_n(data, consumed, edge.begin() + tail);
 					bytes = edge.data();
 				}
 				if (flash.erase_and_prog(base, bytes, length) != 0 ||
 						!flash.verify(base, bytes, length, _spif_rd_burst))
-					throw std::runtime_error("Avant-E70 Flash program or verify failed");
+					throw std::runtime_error("Lattice sysCONFIG Flash program or verify failed");
 				address += consumed;
 				data += consumed;
 				left -= consumed;
@@ -1485,8 +1505,8 @@ bool Lattice::program_avant_e70_flash(uint32_t offset, bool unprotect)
 
 bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 {
-	if (_fpga_family == AVANT_E70_FAMILY)
-		return program_avant_e70_flash(offset, unprotect_flash);
+	if (_fpga_family == KEYED_SYSCONFIG_FAMILY)
+		return program_keyed_sysconfig_flash(offset, unprotect_flash);
 	if (_fpga_family == MACHXO5_FAMILY)
 		return program_machxo5_flash(offset, unprotect_flash);
 	/* read ID Code 0xE0 */
@@ -1734,7 +1754,7 @@ bool Lattice::checkID()
  * accordingly to _fpga_family
  */
 int Lattice::get_statusreg_size(){
-	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO5_FAMILY || _fpga_family == AVANT_E70_FAMILY) {
+	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO5_FAMILY || _fpga_family == KEYED_SYSCONFIG_FAMILY) {
 		return 64;
 	} else{
 		return 32;
