@@ -89,6 +89,7 @@
 
 constexpr uint32_t at25ff041a_jedec = 0x1f4408;
 constexpr uint32_t gd25q128_jedec = 0xc84018;
+constexpr uint32_t mx25u25645g_jedec = 0xc22539;
 constexpr uint32_t mx25um51245g_jedec = 0xc2803a;
 constexpr unsigned epcql1024_die_bytes = 32U << 20;
 static flash_t epcql1024_flash = {
@@ -113,6 +114,11 @@ static bool is_w25q512jv(uint32_t jedec)
 	return jedec == 0xef4020 || jedec == 0xef7020;
 }
 
+static bool is_macronix_dedicated_4b(uint32_t jedec)
+{
+	return jedec == mx25u25645g_jedec || jedec == mx25um51245g_jedec;
+}
+
 SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epcql1024):
 	_spi(spi), _verbose(verbose), _jedec_id(0),
 	_flash_model(NULL), _unprotect(unprotect), _must_relock(false),
@@ -128,7 +134,7 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epc
 	reset();
 	power_up();
 	read_id();
-	_use_4b_opcodes = is_w25q512jv(jedec_id()) || jedec_id() == mx25um51245g_jedec;
+	_use_4b_opcodes = is_w25q512jv(jedec_id()) || is_macronix_dedicated_4b(jedec_id());
 
 	/* A Micron flash larger than 16MB leaves reset in the address mode set
 	 * by its nonvolatile configuration register, and Intel Active Serial
@@ -440,10 +446,11 @@ bool SPIFlash::supports_block_protection()
 		printError("EPCQL1024: Flash block protection is set");
 		return false;
 	}
-	if (jedec_id() == mx25um51245g_jedec) {
+	if (is_macronix_dedicated_4b(jedec_id())) {
 		uint8_t security = 0;
 		if (_spi->spi_put(0x2b, nullptr, &security, 1) != 0 || (security & 0x80)) {
-			printError("MX25UM51245G: cannot erase or program with WPSEL set or unreadable");
+			printError(std::string(_flash_model->model) +
+				": cannot erase or program with WPSEL set or unreadable");
 			return false;
 		}
 		return true;
@@ -1260,10 +1267,12 @@ int8_t SPIFlash::get_tb()
 		_spi->spi_put(FLASH_RDFR, NULL, &status, 1);
 		break;
 	case CONFR:  // function register
-		if ((_jedec_id >> 8) == 0xC220)
-			_spi->spi_put(MX25L_RDCR, NULL, &status, 1);
-		else
-			_spi->spi_put(FLASH_RDCR, NULL, &status, 1);
+		if ((_jedec_id >> 8) == 0xc220 || jedec_id() == mx25u25645g_jedec) {
+			if (_spi->spi_put(MX25L_RDCR, nullptr, &status, 1) != 0)
+				return -1;
+		} else if (_spi->spi_put(FLASH_RDCR, nullptr, &status, 1) != 0) {
+			return -1;
+		}
 		break;
 	case NONER:  // no TB bit
 		return 0;
@@ -1305,7 +1314,7 @@ std::map<std::string, uint32_t> SPIFlash::bp_to_len(uint8_t bp, uint8_t tb)
 	uint16_t nr_sectors = (1 << (tmp-1));
 	printf("nr_sectors : %d\n", nr_sectors);
 	uint32_t len = nr_sectors * 0x10000;
-	if (is_w25q512jv(jedec_id()) || jedec_id() == mx25um51245g_jedec)
+	if (is_w25q512jv(jedec_id()) || is_macronix_dedicated_4b(jedec_id()))
 		len = std::min(len, capacity_bytes());
 	if (tb == 1) {
 		protect_area["start"] = 0;

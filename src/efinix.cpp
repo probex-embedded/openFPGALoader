@@ -63,6 +63,8 @@ Efinix::Efinix(Jtag* jtag, const std::string &filename,
 	/* detect FPGA type (Trion or Titanium) */
 
 	const uint32_t idcode = _jtag->get_target_device_id();
+	if (board_name == "titanium_ti180_j484_jtag" && (idcode & 0x0fffffff) != 0x00690a79)
+		throw std::runtime_error("Ti180J484 profile requires a Ti180 TAP");
 	const std::string family = fpga_list[idcode].family;
 	if (family == "Topaz") {
 		if (_jtag->getClkFreq() > 10000000)
@@ -228,8 +230,14 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 	}
 
 	if (_mode == FLASH_MODE) {
+		const bool ti180 = _device_package == "ti180j484";
+		const bool application = ti180 && _file_extension != "hex" && offset != 0;
+		if (ti180 && !application &&
+		    (_file_extension != "hex" || bit->getHeaderVal("mode") != "active" ||
+		     bit->getHeaderVal("width") != "1"))
+			throw std::runtime_error("Ti180J484 JTAG-SPI requires a SPI Active x1 image");
 		try {
-			if (!_device_package.empty()) {
+			if (!_device_package.empty() && !application) {
 				std::string device = bit->getHeaderVal("device");
 				std::transform(device.begin(), device.end(), device.begin(), ::tolower);
 				std::string target = _device_package;
