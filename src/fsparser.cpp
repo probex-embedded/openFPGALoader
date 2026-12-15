@@ -261,8 +261,28 @@ int FsParser::parse()
 	/* For configuration data checksum: number of lines can't be higher than
 	 * the number indicates in TN653 but may be smaller (seen with the GW1NS-2C).
 	 */
-	if (stoul(_hdr["ConfDataLength"]) < nb_line)
-		nb_line = stoi(_hdr["ConfDataLength"]);
+	const auto declared_rows = std::stoul(_hdr["ConfDataLength"]);
+	if (declared_rows < nb_line)
+		nb_line = declared_rows;
+
+	// Arora images may encode USERCODE after the configuration rows.
+	const auto id = _idcode & 0x0fffffff;
+	if (id == 0x0000081b || id == 0x0000281b) {
+		const size_t config_start = size_t(_end_header) + 1;
+		if (config_start > _lstRawData.size() || declared_rows > _lstRawData.size() - config_start) {
+			printError("FsParser: truncated Arora configuration");
+			return EXIT_FAILURE;
+		}
+		for (size_t i = config_start + declared_rows; i < _lstRawData.size(); ++i) {
+			const auto &line = _lstRawData[i];
+			if (line.size() == 64 && bitToVal(line.c_str(), 32) == 0x0a000000) {
+				char user_code[9];
+				snprintf(user_code, sizeof(user_code), "%08x", uint32_t(bitToVal(line.c_str() + 32, 32)));
+				_hdr["CheckSum"] = user_code;
+				break;
+			}
+		}
+	}
 
 	/* drop now useless header */
 	_lstRawData.erase(_lstRawData.begin(), _lstRawData.begin() + _end_header + 1);

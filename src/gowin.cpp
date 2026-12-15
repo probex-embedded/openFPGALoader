@@ -78,7 +78,7 @@ Gowin::Gowin(Jtag *jtag, const std::string filename, const std::string &file_typ
 		Device::prog_type_t prg_type, bool external_flash,
 		bool verify, int8_t verbose, const std::string& user_flash)
 	: Device(jtag, filename, file_type, verify, verbose),
-		FlashInterface(filename, verbose, 0, verify, false, false),
+		FlashInterface(filename, verbose, 256, verify, false, false),
 		_idcode(0), is_gw1n1(false), is_gw1n4(false), is_gw1n9(false),
 		is_gw2a(false), is_gw5a(false),
 		_external_flash(external_flash),
@@ -341,44 +341,8 @@ void Gowin::programFlash()
 
 void Gowin::programExtFlash(unsigned int offset, bool unprotect_flash)
 {
-	displayReadReg("after program flash", readStatusReg());
-
-	if (!prepare_flash_access()) {
-		throw std::runtime_error("Error: fail to prepare flash access");
-	}
-
-	SPIFlash spiFlash(this, unprotect_flash,
-					  (_verbose ? 1 : (_quiet ? -1 : 0)));
-	spiFlash.reset();
-	spiFlash.read_id();
-	spiFlash.display_status_reg(spiFlash.read_status_reg());
-	const uint8_t *data = _fs->getData();
-	int length = _fs->getLength();
-
-	char mess[256];
-	bool ret = true;
-
-	if (spiFlash.erase_and_prog(offset, data, length / 8) != 0) {
-		snprintf(mess, 256, "Error: write to flash failed");
-		printError(mess);
-		ret = false;
-	}
-	if (ret && _verify)
-		if (!spiFlash.verify(offset, data, length / 8, 256)) {
-			snprintf(mess, 256, "Error: flash vefication failed");
-			printError(mess);
-			ret = false;
-		}
-
-	if (!post_flash_access()) {
-		snprintf(mess, 256, "Error: fail to disable flash access");
-		printError(mess);
-		ret = false;
-	}
-
-	if (!ret) {
-		throw std::runtime_error(mess);
-	}
+	if (!FlashInterface::write(offset, _fs->getData(), _fs->getLength() / 8, unprotect_flash))
+		throw std::runtime_error("Gowin external Flash programming failed");
 }
 
 void Gowin::programSRAM()
@@ -394,11 +358,11 @@ void Gowin::programSRAM()
 	}
 
 	if (!eraseSRAM())
-		return;
+		throw std::runtime_error("Gowin SRAM erase failed");
 
 	/* load bitstream in SRAM */
 	if (!writeSRAM(_fs->getData(), _fs->getLength()))
-		return;
+		throw std::runtime_error("Gowin SRAM configuration failed");
 
 	/* ocheck if file checksum == checksum in FPGA */
 	if (!skip_checksum)
@@ -794,7 +758,7 @@ bool Gowin::writeSRAM(const uint8_t *data, int length)
 		int chunk = pstep;
 		/* 2.2.6.5 */
 		Jtag::tapState_t next = Jtag::SHIFT_DR;
-		if (remains < chunk) {
+		if (remains <= chunk) {
 			chunk = remains;
 			/* 2.2.6.6 */
 			next = Jtag::RUN_TEST_IDLE;
@@ -807,6 +771,11 @@ bool Gowin::writeSRAM(const uint8_t *data, int length)
 	progress.done();
 	send_command(0x0a);
 	uint32_t checksum = static_cast<FsParser *>(_fs.get())->checksum();
+	if (is_gw2a) {
+		const auto user_code = _fs->getHeaderVal("CheckSum");
+		if (!user_code.empty())
+			checksum = std::stoul(user_code, nullptr, 16);
+	}
 	checksum = htole32(checksum);
 	_jtag->shiftDR((uint8_t *)&checksum, NULL, 32);
 	send_command(0x08);
@@ -817,11 +786,12 @@ bool Gowin::writeSRAM(const uint8_t *data, int length)
 	uint32_t status_reg = readStatusReg();
 	if (_verbose)
 		displayReadReg("after write sram", status_reg);
-	if (status_reg & STATUS_DONE_FINAL) {
+	const uint32_t errors = STATUS_CRC_ERROR | STATUS_BAD_COMMAND | STATUS_ID_VERIFY_FAILED | STATUS_TIMEOUT;
+	if ((status_reg & (STATUS_DONE_FINAL | errors)) == STATUS_DONE_FINAL) {
 		printSuccess("DONE");
 		return true;
 	} else {
-		printSuccess("FAIL");
+		printError("FAIL");
 		return false;
 	}
 }
@@ -1082,8 +1052,7 @@ int Gowin::spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond,
 
 	if (is_gw2a) {
 		uint8_t rx[3];
-		uint8_t tx[3];
-		tx[0] = FsParser::reverseByte(cmd);
+		uint8_t tx[3] = {FsParser::reverseByte(cmd), 0, 0};
 
 		do {
 			bool ret = send_command(0x16);
