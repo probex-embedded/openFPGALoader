@@ -293,6 +293,10 @@ bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
 		restore_flash_access_frequency();
 		flash.read_status_reg();
 		check_board_nor(flash, required_capacity);
+		const auto write_end = required_nor_value("OPENFPGALOADER_NOR_WRITE_END", 10, UINT32_MAX);
+		if (write_end && (!preserve_neighbors || write_end > flash.capacity_bytes() ||
+				write_end % flash.erase_granularity() || uint64_t(offset) + len > write_end))
+			throw std::runtime_error("Image or NOR erase geometry exceeds the board's writable region");
 		if (preserve_neighbors) {
 			ret = flash.program_range(offset, data, len, _spif_verify, _spif_rd_burst);
 		} else {
