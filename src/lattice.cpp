@@ -529,9 +529,11 @@ bool Lattice::program_mem()
 		_jtag->toggleClk(2);
 	}
 
-	// MachXO2 bursts can fill both queued Raw JTAG USB transfers.
+	const bool nexus = _fpga_family == NEXUS_FAMILY;
+	// Fill both queued Raw JTAG USB transfers on MachXO2 and Nexus.
 	uint8_t tmp[8192];
-	int size = _fpga_family == MACHXO2_FAMILY ? sizeof(tmp) : 1024;
+	int size = (_fpga_family == MACHXO2_FAMILY || nexus)
+		? sizeof(tmp) : 1024;
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 
 	ProgressBar progress("Loading", length, 50, _quiet);
@@ -541,7 +543,7 @@ bool Lattice::program_mem()
 
 		if (length <= i + size) {
 			size = length-i;
-			next_state = Jtag::RUN_TEST_IDLE;
+			next_state = nexus ? Jtag::EXIT1_DR : Jtag::RUN_TEST_IDLE;
 		}
 
 		for (int ii = 0; ii < size; ii++)
@@ -550,7 +552,11 @@ bool Lattice::program_mem()
 		_jtag->shiftDR(tmp, NULL, size * 8, next_state);
 	}
 
-	_jtag->set_state(Jtag::RUN_TEST_IDLE);
+	// Nexus must leave BITSTREAM_BURST before entering Run-Test/Idle.
+	if (nexus)
+		_jtag->shiftIR(READ_STATUS_REGISTER, 8, Jtag::RUN_TEST_IDLE);
+	else
+		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 
 	if (_fpga_family == ECP3_FAMILY) {
 		_jtag->toggleClk(256, 1);
@@ -578,7 +584,7 @@ bool Lattice::program_mem()
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
 				| REG_STATUS_CNF_CHK_MASK;
 		}
-		else if (_fpga_family == NEXUS_FAMILY) {
+		else if (nexus) {
 			status_val = REG_STATUS_DONE;
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
 				| REG_NEXUS_STATUS_BSE_ERR_MASK;
@@ -591,7 +597,7 @@ bool Lattice::program_mem()
 		} else {
 			progress.fail();
 			displayReadReg(readStatusReg());
-			if (_fpga_family == MACHXO2_FAMILY) {
+			if (_fpga_family == MACHXO2_FAMILY || nexus) {
 				DisableISC();
 				_jtag->go_test_logic_reset();
 			}
@@ -1326,7 +1332,7 @@ int Lattice::get_statusreg_size(){
  */
 uint64_t Lattice::readStatusReg()
 {
-	uint64_t reg;
+	uint64_t reg = 0;
 	uint8_t rx[8], tx[8];
 
 	const int reg_len = get_statusreg_size() / 8;
@@ -1338,7 +1344,8 @@ uint64_t Lattice::readStatusReg()
 	wr_rd(regcode, tx, reg_len, rx, reg_len);
 	_jtag->set_state(Jtag::RUN_TEST_IDLE);
 	_jtag->toggleClk(1000);
-	reg = (uint64_t) rx[7] << 56 | (uint64_t) rx[6] << 48 | (uint64_t) rx[5] << 40 | (uint64_t) rx[4] << 32 | rx[3] << 24 | rx[2] << 16 | rx[1] << 8 | rx[0];
+	for (int i = 0; i < reg_len; ++i)
+		reg |= static_cast<uint64_t>(rx[i]) << (8 * i);
 	return reg;
 }
 
@@ -1643,6 +1650,10 @@ bool Lattice::flashErase(uint32_t  mask)
 			(uint8_t)((mask >> 8) & 0xff),
 			(uint8_t)((mask >> 16) & 0xff)
 		};
+		wr_rd(FLASH_ERASE, tx, 2, NULL, 0);
+	} else if (_fpga_family == NEXUS_FAMILY) {
+		// Nexus ISC_ERASE has a 16-bit JTAG data register (FPGA-TN-02099).
+		uint8_t tx[2] = {static_cast<uint8_t>(mask), static_cast<uint8_t>(mask >> 8)};
 		wr_rd(FLASH_ERASE, tx, 2, NULL, 0);
 	} else if (_fpga_family == ECP3_FAMILY) {
 		wr_rd(ECP3_ISC_ERASE, NULL, 0, NULL, 0);
