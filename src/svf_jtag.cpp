@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -420,66 +421,50 @@ SVF_jtag::SVF_jtag(Jtag *jtag, bool verbose):_verbose(verbose), _freq_hz(0),
 
 SVF_jtag::~SVF_jtag() {}
 
-bool is_space(char x) {
-	return !!isspace(x);
-}
-/* Read SVF file line by line
- * concat continuous lines
- * and pass instruction to handle_instruction
- */
 void SVF_jtag::parse(std::string filename)
 {
-	std::string str;
-	std::vector<std::string> vstr;
-	bool is_complete;
-	std::ifstream fs;
-
-	fs.open(filename);
+	std::ifstream fs(filename);
 	if (!fs.is_open()) {
 		std::cerr << "Error opening svf file " << filename << std::endl;
 		throw std::runtime_error("Cannot open SVF file");
 	}
 	unsigned int lineno = 0;
 	int lines_total = std::count(std::istreambuf_iterator<char>(fs),
-             std::istreambuf_iterator<char>(), '\n') + 1;
+	             std::istreambuf_iterator<char>(), '\n') + 1;
 	fs.clear();
 	fs.seekg(0,std::ios::beg);
 	printf("Reading %s with %d lines", filename.c_str(), lines_total);
 
 	ProgressBar progress("Writing SVF " + filename, lines_total, 50, _verbose);
+	std::string line;
+	std::vector<std::string> tokens;
+	try {
+		while (std::getline(fs, line)) {
+			++lineno;
+			const auto comment = std::min(line.find('!'), line.find("//"));
+			if (comment != std::string::npos)
+				line.resize(comment);
+			std::transform(line.begin(), line.end(), line.begin(),
+				[](unsigned char ch) { return std::toupper(ch); });
 
-	try	{
-		while (getline(fs, str)) {
-			if(str.empty()){
-				continue;
-			}
-			/* sanity check: DOS CR */
-			if (str.back() == '\r')
-				str.pop_back();
-			lineno++;
-			is_complete = false;
-			if (str[0] == '!')  // comment
-				continue;
-			if (str.back() == ';') {
-				str.pop_back();
-				is_complete = true;
-			}
-			replace_if(begin(str), end(str), is_space, ' ');
-			split_str(str, vstr);
-			if (is_complete) {
-				if (_verbose) {
-					if (vstr[0].compare("HDR") && vstr[0].compare("HIR")
-						&& vstr[0].compare("SDR") && vstr[0].compare("SIR")) {
-						for (auto &&word : vstr)
-							std::cout << word << " ";
-						std::cout << std::endl;
-					}
+			size_t start = 0;
+			auto end = line.find(';');
+			while (end != std::string::npos) {
+				split_str(line.substr(start, end - start), tokens);
+				if (!tokens.empty()) {
+					handle_instruction(tokens);
+					tokens.clear();
 				}
-				handle_instruction(vstr);
-				vstr.clear();
+				start = end + 1;
+				end = line.find(';', start);
 			}
+			split_str(line.substr(start), tokens);
 			progress.display(lineno);
 		}
+		if (fs.bad())
+			throw std::runtime_error("error reading SVF file");
+		if (!tokens.empty())
+			throw std::runtime_error("SVF command missing terminating semicolon");
 	}
 	catch (std::exception &e)
 	{
