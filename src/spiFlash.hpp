@@ -166,6 +166,7 @@ class SPIFlash {
 		bool epcql_status_ok();
 		bool at25ff041a_unprotected(uint8_t sr1);
 		bool gd25q128_unprotected();
+		bool xt25f128_unprotected();
 		bool supports_block_protection();
 
 	public:

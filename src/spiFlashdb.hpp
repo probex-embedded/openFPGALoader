@@ -170,6 +170,23 @@ static std::map <uint32_t, flash_t> flash_list = {
 		.quad_mask = 0,
 		.global_lock = false,
 	}},
+	{0x0b4018, {
+		/* XTX XT25F128F Rev 1.2, 128 Mbit (also the ID of XT25F128B). */
+		.manufacturer = "XTX",
+		.model = "XT25F128B/F",
+		.nr_sector = 256,
+		.sector_erase = true,
+		.subsector_erase = true,
+		.has_extended = false,
+		.tb_otp = false,
+		.tb_offset = 0,
+		.tb_register = NONER,
+		.bp_len = 0, // protection is checked with the three status registers
+		.bp_offset = {0, 0, 0, 0},
+		.quad_register = NONER,
+		.quad_mask = 0,
+		.global_lock = false,
+	}},
 	{0x202014, {
 		/* https://pdf1.alldatasheet.com/datasheet-pdf/download/22807/STMICROELECTRONICS/M25P80.html */
 		.manufacturer = "ST",

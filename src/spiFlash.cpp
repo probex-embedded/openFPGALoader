@@ -89,6 +89,8 @@
 
 constexpr uint32_t at25ff041a_jedec = 0x1f4408;
 constexpr uint32_t gd25q128_jedec = 0xc84018;
+constexpr uint32_t xt25f128_jedec = 0x0b4018;
+constexpr uint8_t xt25f128_read_sr3 = 0x15;
 constexpr uint32_t mx25u25645g_jedec = 0xc22539;
 constexpr uint32_t mx25um51245g_jedec = 0xc2803a;
 constexpr unsigned epcql1024_die_bytes = 32U << 20;
@@ -181,6 +183,8 @@ int SPIFlash::bulk_erase(bool verbose, bool skip_bp_check)
 	    !at25ff041a_unprotected(read_status_reg()))
 		return -1;
 	if ((_jedec_id >> 8) == gd25q128_jedec && !gd25q128_unprotected())
+		return -1;
+	if ((_jedec_id >> 8) == xt25f128_jedec && !xt25f128_unprotected())
 		return -1;
 	if (!supports_block_protection())
 		return -1;
@@ -488,6 +492,23 @@ bool SPIFlash::supports_block_protection()
 	return true;
 }
 
+bool SPIFlash::xt25f128_unprotected()
+{
+	uint8_t sr1 = 0, sr2 = 0, sr3 = 0;
+	if (_spi->spi_put(FLASH_RDSR, nullptr, &sr1, 1) != 0 ||
+	    _spi->spi_put(FLASH_RDCR, nullptr, &sr2, 1) != 0 ||
+	    _spi->spi_put(xt25f128_read_sr3, nullptr, &sr3, 1) != 0) {
+		printError("XT25F128B/F: could not read protection registers");
+		return false;
+	}
+	// B and F share a JEDEC ID. B has WPS in SR2 and no SR3 command.
+	if ((sr1 & 0x7c) || (sr2 & 0x50) || (sr3 != 0xff && (sr3 & 0x04))) {
+		printError("XT25F128B/F: erase/program requires an unprotected array");
+		return false;
+	}
+	return true;
+}
+
 bool SPIFlash::prepare_flash(const int base_addr, const int len)
 {
 	/* If flash not already detected: do that here */
@@ -526,6 +547,8 @@ bool SPIFlash::prepare_flash(const int base_addr, const int len)
 			return at25ff041a_unprotected(_status);
 		if ((_jedec_id >> 8) == gd25q128_jedec)
 			return gd25q128_unprotected();
+		if ((_jedec_id >> 8) == xt25f128_jedec)
+			return xt25f128_unprotected();
 		if (!supports_block_protection())
 			return false;
 		if (_flash_model->bp_len != 0) {
@@ -1021,6 +1044,10 @@ int SPIFlash::disable_protection()
 		printError("EPCS: automatic protection changes are unsupported");
 		return -1;
 	}
+	if ((_jedec_id >> 8) == xt25f128_jedec) {
+		printError("XT25F128B/F: automatic protection changes are unsupported");
+		return -1;
+	}
 	if ((_jedec_id >> 8) == gd25q128_jedec) {
 		printError("GD25Q128: automatic protection changes are unsupported");
 		return -1;
@@ -1058,6 +1085,10 @@ int SPIFlash::disable_protection()
  */
 int SPIFlash::enable_protection(uint8_t protect_code)
 {
+	if ((_jedec_id >> 8) == xt25f128_jedec) {
+		printError("XT25F128B/F: automatic protection changes are unsupported");
+		return -1;
+	}
 	if ((_jedec_id >> 8) == gd25q128_jedec) {
 		printError("GD25Q128: automatic protection changes are unsupported");
 		return -1;
