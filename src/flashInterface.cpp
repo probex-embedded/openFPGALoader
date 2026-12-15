@@ -213,7 +213,7 @@ bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 }
 
 bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
-		bool unprotect_flash, bool preserve_neighbors)
+		bool unprotect_flash, bool preserve_neighbors, uint32_t required_capacity)
 {
 	bool ret = true;
 	if (!prepare_flash_access())
@@ -224,7 +224,10 @@ bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
 		SPIFlash flash(this, unprotect_flash, _spif_verbose);
 		restore_flash_access_frequency();
 		flash.read_status_reg();
-		if (preserve_neighbors) {
+		if (required_capacity && flash.capacity_bytes() != required_capacity) {
+			printError("Detected Flash capacity does not match the image");
+			ret = false;
+		} else if (preserve_neighbors) {
 			ret = flash.program_range(offset, data, len, _spif_verify, _spif_rd_burst);
 		} else {
 			ret = flash.erase_and_prog(offset, data, len) == 0;

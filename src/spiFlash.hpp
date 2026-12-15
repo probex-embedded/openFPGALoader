@@ -186,12 +186,13 @@ class SPIFlash {
 		FlashInterface *_spi;
 		int8_t _verbose;
 		uint32_t _jedec_id; /**< CHIP ID */
-		flash_t *_flash_model; /**< detect flash model */
+		const flash_t *_flash_model; /**< detect flash model */
 		bool _unprotect; /**< allows to unprotect memory before write */
 		bool _must_relock;
 		uint8_t _status;
 		bool _use_4b_opcodes; /**< Use dedicated four-byte address commands at all addresses. */
 		bool _epcql1024;
+	bool _epcs = false;
 };
 
 #endif  // SRC_SPIFLASH_HPP_

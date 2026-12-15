@@ -74,6 +74,10 @@ class Altera: public Device, FlashInterface {
 			return FlashInterface::bulk_erase_flash();
 		}
 
+		uint32_t epcs_probe_clock() const override {
+			return is_ep4ce22() ? _jtag->getClkFreq() : 0;
+		}
+
 		using FlashInterface::spi_put;
 		int spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx,
 				uint32_t len) override;
@@ -85,6 +89,8 @@ class Altera: public Device, FlashInterface {
 		bool post_flash_access() override;
 
 	private:
+		bool is_ep4ce22() const { return (_idcode & 0x0fffffff) == 0x020f30dd; }
+		void program_epcs16_jic(bool unprotect_flash);
 		enum altera_family_t {
 			MAX2_FAMILY      = 0,
 			MAX10_FAMILY     = 1,

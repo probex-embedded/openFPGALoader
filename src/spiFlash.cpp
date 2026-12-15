@@ -109,6 +109,23 @@ static flash_t epcql1024_flash = {
 	.global_lock = false,
 };
 
+static const flash_t epcs16_flash = {
+	.manufacturer = "Altera",
+	.model = "EPCS16",
+	.nr_sector = 32,
+	.sector_erase = true,
+	.tb_register = NONER,
+	.quad_register = NONER,
+};
+static const flash_t epcs64_flash = {
+	.manufacturer = "Altera",
+	.model = "EPCS64",
+	.nr_sector = 128,
+	.sector_erase = true,
+	.tb_register = NONER,
+	.quad_register = NONER,
+};
+
 static bool is_w25q512jv(uint32_t jedec)
 {
 	return jedec == 0xef4020 || jedec == 0xef7020;
@@ -340,7 +357,7 @@ int SPIFlash::write_page(int addr, const uint8_t *data, int len)
 
 int SPIFlash::read(int base_addr, uint8_t *data, int len)
 {
-	if (_epcql1024 && (base_addr < 0 || len < 0 || uint64_t(base_addr) + len > capacity_bytes()))
+	if ((_epcql1024 || _epcs) && (base_addr < 0 || len < 0 || uint64_t(base_addr) + len > capacity_bytes()))
 		return -1;
 
 	while (len > 0) {
@@ -442,6 +459,10 @@ bool SPIFlash::gd25q128_unprotected()
 
 bool SPIFlash::supports_block_protection()
 {
+	if (_epcs && (read_status_reg() & 0x3c)) {
+		printError("EPCS: Flash block protection is set");
+		return false;
+	}
 	if (_epcql1024 && get_bp() != 0) {
 		printError("EPCQL1024: Flash block protection is set");
 		return false;
@@ -765,7 +786,24 @@ void SPIFlash::read_id()
 	uint8_t rx[512];
 	bool has_edid = false;
 
-	_spi->spi_put(0x9F, NULL, rx, 4);
+	if (_spi->spi_put(0x9f, nullptr, rx, 4) != 0)
+		throw std::runtime_error("Read ID failed");
+	if (const uint32_t clock = _spi->epcs_probe_clock();
+			clock && ((rx[0] == 0xff && rx[1] == 0xff && rx[2] == 0xff) ||
+				  (rx[0] == 0 && rx[1] == 0 && rx[2] == 0))) {
+		// The Cyclone IV bridge passes TCK directly to the Flash DCLK.
+		if (clock > 20000000)
+			throw std::runtime_error("EPCS: use --freq 20M or lower for Flash reads");
+		const uint8_t dummy[5] = {};
+		uint8_t id[5] = {};
+		if (_spi->spi_put(0xab, dummy, id, sizeof(id)) != 0 ||
+				id[3] != id[4] || (id[3] != 0x14 && id[3] != 0x16))
+			throw std::runtime_error("EPCS: expected silicon ID 0x14 or 0x16");
+		_epcs = true;
+		_flash_model = id[3] == 0x14 ? &epcs16_flash : &epcs64_flash;
+		printInfo("Detected: Altera " + _flash_model->model);
+		return;
+	}
 	_jedec_id = 0;
 	for (int i=0; i < 4; i++) {
 		_jedec_id = _jedec_id << 8;
@@ -979,6 +1017,10 @@ int SPIFlash::write_disable()
 
 int SPIFlash::disable_protection()
 {
+	if (_epcs) {
+		printError("EPCS: automatic protection changes are unsupported");
+		return -1;
+	}
 	if ((_jedec_id >> 8) == gd25q128_jedec) {
 		printError("GD25Q128: automatic protection changes are unsupported");
 		return -1;
@@ -1056,6 +1098,10 @@ int SPIFlash::enable_protection(uint8_t protect_code)
 
 int SPIFlash::enable_protection(uint32_t length)
 {
+	if (_epcs) {
+		printError("EPCS: automatic protection changes are unsupported");
+		return -1;
+	}
 	/* flash device is not listed: can't know BPx position, nor
 	 * TB offset, nor TB non-volatile vs OTP */
 	if (!_flash_model) {

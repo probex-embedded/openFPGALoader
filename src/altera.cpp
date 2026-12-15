@@ -8,7 +8,9 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include <fstream>
 #include <map>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -226,12 +228,18 @@ bool Altera::load_bridge()
 	bitname = PathHelper::absolutePath(bitname);
 #endif
 
+	if (_spiOverJtagPath.empty() && bitname.size() >= 3 &&
+			bitname.compare(bitname.size() - 3, 3, ".gz") == 0 &&
+			!std::ifstream(bitname, std::ios::binary))
+		bitname.resize(bitname.size() - 3);
+
 	std::cout << "use: " << bitname << std::endl;
 
 	/* first: load spi over jtag */
 	try {
 		RawParser bridge(bitname, false);
 		bridge.parse();
+		_clk_period = 1e9 / static_cast<float>(_jtag->getClkFreq());
 		programMem(bridge);
 	} catch (std::exception &e) {
 		printError(e.what());
@@ -245,6 +253,9 @@ void Altera::program(unsigned int offset, bool unprotect_flash)
 {
 	if (_mode == Device::NONE_MODE)
 		return;
+
+	if (_file_extension == "sof")
+		throw std::runtime_error("Convert SOF to uncompressed RBF with quartus_cpf before programming");
 
 	/* Access clk frequency to store clk_period required
 	 * for all operations. Can't be done at CTOR because
@@ -280,6 +291,13 @@ void Altera::program(unsigned int offset, bool unprotect_flash)
 		_bit.parse();
 		programMem(_bit);
 	} else if (_mode == Device::SPI_MODE) {
+		if (_file_extension == "jic") {
+			if (!is_ep4ce22() || offset)
+				throw std::runtime_error("EP4CE22/EPCS16 JIC requires Flash offset zero");
+			program_epcs16_jic(unprotect_flash);
+			return;
+		}
+
 		// reverse only bitstream raw binaries data no
 		bool reverseOrder = false;
 		if (_file_extension == "rbf" || _file_extension == "rpd")
@@ -299,9 +317,82 @@ void Altera::program(unsigned int offset, bool unprotect_flash)
 			throw std::runtime_error(e.what());
 		}
 
-		if (!FlashInterface::write(offset, data, length, unprotect_flash))
+		if (!FlashInterface::write(offset, data, length, unprotect_flash, is_ep4ce22()))
 			throw std::runtime_error("Fail to write data");
 	}
+}
+
+void Altera::program_epcs16_jic(bool unprotect_flash)
+{
+	constexpr uint32_t capacity = 2U << 20;
+	RawParser file(_filename, false);
+	file.parse();
+	const auto *data = file.getData();
+	const size_t size = file.getLength() / 8;
+	if (size < 20 || memcmp(data, "JIC", 4) || ARRAY2INT32((data + 4)) != 0)
+		throw std::runtime_error("Invalid Quartus JIC header");
+
+	// Quartus appends the complemented reflected CRC-16 (polynomial 0x1021).
+	uint16_t crc = 0xffff;
+	for (size_t i = 0; i < size - 2; ++i) {
+		crc ^= data[i];
+		for (unsigned bit = 0; bit < 8; ++bit)
+			crc = (crc >> 1) ^ ((crc & 1) ? 0x8408 : 0);
+	}
+	if (uint16_t(~crc) != ARRAY2INT16((data + size - 2)))
+		throw std::runtime_error("Invalid Quartus JIC checksum");
+
+	std::string_view fpga, flash;
+	const uint8_t *payload = nullptr;
+	bool has_checksum_record = false;
+	const uint32_t records = ARRAY2INT32((data + 8));
+	size_t pos = 12;
+	for (uint32_t index = 0; index < records; ++index) {
+		if (size - pos < 6)
+			throw std::runtime_error("Truncated Quartus JIC record header");
+		const uint16_t tag = ARRAY2INT16((data + pos));
+		const uint32_t length = ARRAY2INT32((data + pos + 2));
+		pos += 6;
+		if (length > size - pos)
+			throw std::runtime_error("Truncated Quartus JIC record");
+		const auto *record = data + pos;
+		switch (tag) {
+		case 0x02:
+		case 0x1b: {
+			auto &name = tag == 0x02 ? fpga : flash;
+			if (!name.empty() || length < 2 || record[length - 1] != 0)
+				throw std::runtime_error("Invalid Quartus JIC device record");
+			name = std::string_view(reinterpret_cast<const char *>(record), length - 1);
+			break;
+		}
+		case 0x1c:
+			// Full EPCS16 address-zero image with Quartus's 12-byte page header.
+			if (payload || length != capacity + 12 ||
+					memcmp(record, "\0\0\0\0\0\0\0\0\0\x01\x01\0", 12))
+				throw std::runtime_error("Unsupported Quartus JIC Flash layout");
+			payload = record + 12;
+			break;
+		case 0x01: case 0x03: case 0x1a: case 0x1e:
+			break;
+		case 0x08:
+			if (length != 2 || pos + length != size || index + 1 != records)
+				throw std::runtime_error("Invalid Quartus JIC checksum record");
+			has_checksum_record = true;
+			break;
+		default:
+			throw std::runtime_error("Unsupported Quartus JIC record");
+		}
+		pos += length;
+	}
+	if (pos != size || !payload || !has_checksum_record || fpga != "EP4CE22" || flash != "EPCS16")
+		throw std::runtime_error("Expected a complete EP4CE22/EPCS16 JIC");
+
+	// 0x1c data is in RPD order. The SPI bridge writes MSB first.
+	std::vector<uint8_t> image(capacity);
+	for (uint32_t i = 0; i < capacity; ++i)
+		image[i] = RawParser::reverseByte(payload[i]);
+	if (!FlashInterface::write(0, image.data(), capacity, unprotect_flash, true, capacity))
+		throw std::runtime_error("Failed to program EPCS16 JIC");
 }
 
 uint32_t Altera::idCode()
@@ -431,7 +522,7 @@ bool Altera::max10_program_ufm(const Altera::max10_mem_t *mem, uint32_t offset,
 		throw std::runtime_error("MAX 10 raw image is empty or exceeds the selected sectors");
 
 	const uint32_t base_addr = start_addr + offset / 4;
-	std::vector<uint8_t> buff((length + 3) & ~3U, 0xff);
+	std::vector<uint8_t> buff((size_t(length) + 3) & ~size_t(3), 0xff);
 	for (uint32_t i = 0; i < length; ++i)
 		buff[i ^ 3U] = data[i];
 

@@ -49,7 +49,7 @@ class FlashInterface {
 	 * \return false when something fails
 	 */
 	bool write(uint32_t offset, const uint8_t *data, uint32_t len,
-		bool unprotect_flash, bool preserve_neighbors = false);
+		bool unprotect_flash, bool preserve_neighbors = false, uint32_t required_capacity = 0);
 
 	bool write(const std::vector<FlashDataSection>&sections,
 		bool unprotect_flash, bool full_erase=false);
@@ -96,6 +96,7 @@ class FlashInterface {
 	 * \return 0 when success
 	 */
 	virtual int spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len);
+	virtual uint32_t epcs_probe_clock() const { return 0; }
 
 	/*!
 	 * \brief wait until register content and mask match cond, or timeout
