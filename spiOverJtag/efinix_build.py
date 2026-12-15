@@ -29,7 +29,7 @@ efinix_pinout = {
         "F169": { # t13/t20
             "ss_n": "L1", "cclk": "K1", "cdi0": "J1", "cdi1": "J2", "cdi2": "F1", "cdi3": "G2",
         },
-        "F256": { # t13/t20
+        "F256": { # t13; T20F256 overrides CCK below
             "ss_n": "P3", "cclk": "H3", "cdi0": "L3", "cdi1": "N1", "cdi2": "K4", "cdi3": "L2",
         },
         "F324": { # t20/t85/t120
@@ -37,6 +37,9 @@ efinix_pinout = {
         },
         "F400": { # t20/
             "ss_n": "W18", "cclk": "W19", "cdi0": "Y17", "cdi1": "Y18", "cdi2": "P15", "cdi3": "R17",
+        },
+        "F576": { # t120
+            "ss_n": "R23", "cclk": "P22", "cdi0": "N24", "cdi1": "N23",
         },
         "Q100": { # t13/t20
             "ss_n": "24", "cclk": "26", "cdi0": "19", "cdi1": "18", "cdi2": "8", "cdi3": "14",
@@ -61,9 +64,11 @@ efinix_pinout = {
 timing_models = {
     "T8F81": "C2",
     "T13F256": "C3",
+    "T20F256": "C4",
     "TI180J484": "C3",
     "TI375N484": "C3",
     "T120F324": "C4",
+    "T120F576": "C4",
 }
 
 def gen_isf_constr(gateware_name, build_path, device_name, family, pkg):
@@ -73,7 +78,10 @@ def gen_isf_constr(gateware_name, build_path, device_name, family, pkg):
         "# Device setting",
     ]
 
-    if pkg == "F324":
+    if device_name in ("T20F256", "T120F576"):
+        # The four bridge pins are in bank 1A on both development kits.
+        isf_array.append('design.set_device_property("1A","VOLTAGE","3.3","IOBANK")')
+    elif pkg == "F324":
         # F324 package has 1A and merged 1B_1C IOBank
         isf_array.extend([
             "design.set_device_property(\"1A\",\"VOLTAGE\",\"3.3\",\"IOBANK\")",
@@ -102,6 +110,8 @@ def gen_isf_constr(gateware_name, build_path, device_name, family, pkg):
 
     # SPI pins settings
     pins = efinix_pinout.get(family).get(pkg, None)
+    if device_name == "T20F256":
+        pins = dict(pins, cclk="M3")
     assert pins is not None
     
     pin_lst = [
