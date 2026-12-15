@@ -8,9 +8,6 @@
 
 namespace {
 // Pango UG030004 v1.7, table 8-1 and sections 8.6, 11 and 12.
-constexpr uint32_t pgc1kg_id = 0x00499899;
-constexpr uint32_t pgc2kg_id = 0x00419899;
-constexpr uint32_t pgc4kd_id = 0x0042a899;
 constexpr uint32_t id_mask = 0x0fffffff;
 constexpr uint16_t idcode = 0x283, jrst = 0x28a, cfgi = 0x28b, cfgo = 0x28c, jwakeup = 0x28d;
 constexpr uint16_t rdsr = 0x159, wadr = 0x15a, erase_page_op = 0x15e;
@@ -32,17 +29,33 @@ uint32_t big_word(const uint8_t *data)
 }
 }
 
+const PangoCompa::Profile &PangoCompa::profile_for(uint32_t id)
+{
+	// UG030004 tables 3-2, 7-10, 8-4/8-5 and 12-13/12-14.
+	static constexpr Profile profiles[] = {
+		{0x00499899, "PGC1KG",  332, 1, 0, 17,     0,  9400},
+		{0x00410899, "PGC1KL",  332, 1, 0, 17,     0,  9400},
+		{0x00419899, "PGC2KG",  332, 1, 3, 17,     0,  9400},
+		{0x00411899, "PGC2KL",  332, 1, 3, 17,     0,  9400},
+		{0x0042a899, "PGC4KD",  320, 4, 0, 17,     0,  9400},
+		{0x00422899, "PGC4KL",  320, 4, 0, 17,     0,  9400},
+		{0x0042b899, "PGC7KD",  452, 4, 0, 17,     0,  9400},
+		{0x0042c899, "PGC10KD", 640, 4, 0, 18, 12000, 12000},
+	};
+	for (const auto &entry : profiles) {
+		if (entry.id == id)
+			return entry;
+	}
+	throw std::runtime_error("Unsupported Pango Compa device");
+}
+
 PangoCompa::PangoCompa(Jtag *jtag, const std::string &filename, const std::string &type,
 		       prog_type_t mode, bool verify, int8_t verbose):
-	Device(jtag, filename, type, verify, verbose), device_id(jtag->get_target_device_id()),
-	device_name(device_id == pgc1kg_id ? "PGC1KG" : device_id == pgc2kg_id ? "PGC2KG" : "PGC4KD"),
-	pages_per_heap(device_id == pgc4kd_id ? 320 : 332),
-	capacity(pages_per_heap * page_size * (device_id == pgc4kd_id ? 4 : 1)),
-	programming_mode(mode)
+	Device(jtag, filename, type, verify, verbose), profile(profile_for(jtag->get_target_device_id())),
+	capacity(profile.pages_per_heap * profile.heaps * page_size), programming_mode(mode)
 {
-	if (_jtag->get_chain_len() != 1 ||
-	    (device_id != pgc1kg_id && device_id != pgc2kg_id && device_id != pgc4kd_id))
-		throw std::runtime_error("Compa programming requires a single PGC1KG, PGC2KG or PGC4KD");
+	if (_jtag->get_chain_len() != 1)
+		throw std::runtime_error("Compa programming requires a single-device chain");
 }
 
 PangoCompa::~PangoCompa()
@@ -99,7 +112,7 @@ void PangoCompa::wait_us(unsigned usec)
 
 bool PangoCompa::detect_flash()
 {
-	std::cout << device_name << " embedded Flash: " << capacity << " bytes, "
+	std::cout << profile.name << " embedded Flash: " << capacity << " bytes, "
 		  << page_size << "-byte erase pages" << std::endl;
 	return true;
 }
@@ -108,14 +121,14 @@ void PangoCompa::require_flash_ready()
 {
 	const uint32_t state = status();
 	if ((state & (flash_busy | flash_locked | flash_awake | flash_asleep)) != flash_awake)
-		throw std::runtime_error(std::string(device_name) + " embedded Flash is busy, locked, or asleep");
+		throw std::runtime_error(std::string(profile.name) + " embedded Flash is busy, locked, or asleep");
 }
 
 void PangoCompa::prepare_flash()
 {
 	const uint32_t state = status();
 	if (state & (flash_busy | flash_locked))
-		throw std::runtime_error(std::string(device_name) + " embedded Flash is busy or locked");
+		throw std::runtime_error(std::string(profile.name) + " embedded Flash is busy or locked");
 	// Allow initialization to settle, then send the documented wake-up clocks.
 	wait_us(100);
 	instruction(flash_wakeup);
@@ -125,11 +138,9 @@ void PangoCompa::prepare_flash()
 
 void PangoCompa::address_page(unsigned page)
 {
-	// UG030004 table 8-4: WADR holds Ba[18:17], Ra[16:8], Ca[5:0].
-	// PGC2KG requires Ba=3. PGC1KG reserves it and has one heap.
-	const unsigned heap = device_id == pgc2kg_id ? 3 : page / pages_per_heap;
-	const unsigned row = page % pages_per_heap;
-	const uint32_t address = (heap << 17) | (row << 8);
+	const unsigned heap = profile.first_heap + page / profile.pages_per_heap;
+	const unsigned row = page % profile.pages_per_heap;
+	const uint32_t address = (heap << profile.heap_shift) | (row << 8);
 	const uint8_t data[] = {0, uint8_t(address >> 8), uint8_t(address >> 16)};
 	instruction(wadr);
 	_jtag->shiftDR(data, nullptr, 24);
@@ -155,7 +166,7 @@ void PangoCompa::erase_page(unsigned page)
 	reset_tap();
 	const Page erased = read_page(page);
 	if (!std::all_of(erased.begin(), erased.end(), [](uint8_t byte) { return byte == 0xff; }))
-		throw std::runtime_error(std::string(device_name) + " erase check failed at page " + std::to_string(page));
+		throw std::runtime_error(std::string(profile.name) + " erase check failed at page " + std::to_string(page));
 }
 
 void PangoCompa::write_page(unsigned page, const Page &data)
@@ -164,14 +175,16 @@ void PangoCompa::write_page(unsigned page, const Page &data)
 	std::transform(data.begin(), data.end(), wire.begin(), ConfigBitstreamParser::reverseByte);
 	address_page(page);
 	instruction(program_op);
+	if (profile.program_setup_us)
+		wait_us(profile.program_setup_us);
 	for (unsigned word = 0; word < page_size; word += 4) {
 		_jtag->shiftDR(wire.data() + word, nullptr, 32);
 		_jtag->toggleClk(1);
 	}
-	wait_us(9400);
+	wait_us(profile.program_finish_us);
 	require_flash_ready();
 	if (_verify && read_page(page) != data)
-		throw std::runtime_error(std::string(device_name) + " program verification failed at page " + std::to_string(page));
+		throw std::runtime_error(std::string(profile.name) + " program verification failed at page " + std::to_string(page));
 }
 
 void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
@@ -184,15 +197,15 @@ void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
 	if (length % 4 || prefix == 0 || length - prefix < 28 ||
 	    big_word(data + prefix) != 0x01332d94U ||
 	    big_word(data + prefix + 20) != 0xa8400001U ||
-	    (big_word(data + prefix + 24) & id_mask) != device_id)
-		throw std::runtime_error(std::string("Expected a ") + device_name + " raw PDS binary with the documented sync and ID");
+	    (big_word(data + prefix + 24) & id_mask) != profile.id)
+		throw std::runtime_error(std::string("Expected a ") + profile.name + " raw PDS binary with the documented sync and ID");
 
 	reset();
 	bool initialized = false;
 	for (unsigned attempt = 0; attempt < 2000; ++attempt) {
 		const auto capture = instruction(cfgi, true);
 		if ((capture & 3) != 1)
-			throw std::runtime_error(std::string(device_name) + " invalid IR capture");
+			throw std::runtime_error(std::string(profile.name) + " invalid IR capture");
 		if (capture & (1U << 5)) {
 			initialized = true;
 			break;
@@ -200,7 +213,7 @@ void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
 		wait_us(10);
 	}
 	if (!initialized)
-		throw std::runtime_error(std::string(device_name) + " INIT_FLAG_N did not rise");
+		throw std::runtime_error(std::string(profile.name) + " INIT_FLAG_N did not rise");
 
 	std::vector<uint8_t> wire(length);
 	std::transform(data, data + length, wire.begin(), ConfigBitstreamParser::reverseByte);
@@ -224,31 +237,31 @@ void PangoCompa::configure_sram(const uint8_t *data, unsigned length)
 	std::transform(reply, reply + 4, reply, ConfigBitstreamParser::reverseByte);
 	const uint32_t state = big_word(reply);
 	if ((state & (config_done | init_complete | configuration_errors)) != (config_done | init_complete))
-		throw std::runtime_error(std::string(device_name) + " configuration STATUSR reported incomplete configuration or an error");
+		throw std::runtime_error(std::string(profile.name) + " configuration STATUSR reported incomplete configuration or an error");
 	reset_tap();
-	printSuccess(std::string(device_name) + " CRAM configuration complete");
+	printSuccess(std::string(profile.name) + " CRAM configuration complete");
 }
 
 void PangoCompa::program(unsigned offset, bool unprotect)
 {
 	if (unprotect)
-		throw std::runtime_error(std::string(device_name) + " Flash protection changes are unsupported");
+		throw std::runtime_error(std::string(profile.name) + " Flash protection changes are unsupported");
 	if (_file_extension != "bin")
-		throw std::runtime_error(std::string(device_name) + " requires raw binary input (.bin)");
+		throw std::runtime_error(std::string(profile.name) + " requires raw binary input (.bin)");
 	RawParser image(_filename, false);
 	image.parse();
 	const unsigned length = image.getLength() / 8;
 	const uint8_t *data = image.getData();
 	if (length == 0)
-		throw std::runtime_error(std::string(device_name) + " empty input image");
+		throw std::runtime_error(std::string(profile.name) + " empty input image");
 	if (programming_mode == WR_SRAM) {
 		if (offset != 0)
-			throw std::runtime_error(std::string(device_name) + " SRAM configuration starts at offset zero");
+			throw std::runtime_error(std::string(profile.name) + " SRAM configuration starts at offset zero");
 		configure_sram(data, length);
 		return;
 	}
 	if (offset >= capacity || length > capacity - offset)
-		throw std::runtime_error(std::string(device_name) + " write range exceeds embedded Flash");
+		throw std::runtime_error(std::string(profile.name) + " write range exceeds embedded Flash");
 	prepare_flash();
 	for (unsigned pos = 0; pos < length;) {
 		const unsigned address = offset + pos;
@@ -268,7 +281,7 @@ void PangoCompa::program(unsigned offset, bool unprotect)
 bool PangoCompa::dumpFlash(uint32_t offset, uint32_t length)
 {
 	if (offset >= capacity || length == 0 || length > capacity - offset) {
-		printError(std::string(device_name) + " read range exceeds embedded Flash");
+		printError(std::string(profile.name) + " read range exceeds embedded Flash");
 		return false;
 	}
 	try {
@@ -283,7 +296,7 @@ bool PangoCompa::dumpFlash(uint32_t offset, uint32_t length)
 		}
 		output.close();
 		if (!output)
-			throw std::runtime_error(std::string("Could not write ") + device_name + " readback file");
+			throw std::runtime_error(std::string("Could not write ") + profile.name + " readback file");
 		reset_tap();
 		return true;
 	} catch (const std::exception &e) {
@@ -294,7 +307,7 @@ bool PangoCompa::dumpFlash(uint32_t offset, uint32_t length)
 
 bool PangoCompa::protect_flash(uint32_t)
 {
-	printError(std::string(device_name) + " Flash protection changes are unsupported");
+	printError(std::string(profile.name) + " Flash protection changes are unsupported");
 	return false;
 }
 
@@ -305,6 +318,6 @@ bool PangoCompa::unprotect_flash()
 
 bool PangoCompa::bulk_erase_flash()
 {
-	printError(std::string(device_name) + " erase uses an explicit write range");
+	printError(std::string(profile.name) + " erase uses an explicit write range");
 	return false;
 }

@@ -24,6 +24,19 @@ private:
 	static constexpr unsigned page_size = 256;
 	using Page = std::array<uint8_t, page_size>;
 
+	struct Profile {
+		uint32_t id;
+		const char *name;
+		unsigned pages_per_heap;
+		unsigned heaps;
+		unsigned first_heap;
+		unsigned heap_shift;
+		unsigned program_setup_us;
+		unsigned program_finish_us;
+	};
+
+	static const Profile &profile_for(uint32_t id);
+
 	uint16_t instruction(uint16_t opcode, bool capture = false);
 	uint32_t status();
 	void wait_us(unsigned usec);
@@ -36,9 +49,7 @@ private:
 	void write_page(unsigned page, const Page &data);
 	void configure_sram(const uint8_t *data, unsigned length);
 
-	const uint32_t device_id;
-	const char *const device_name;
-	const unsigned pages_per_heap;
+	const Profile &profile;
 	const unsigned capacity;
 	prog_type_t programming_mode;
 };
