@@ -45,7 +45,7 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	const unsigned min_hz = probexLoad32(&caps[6]);
 	const unsigned max_hz = probexLoad32(&caps[10]);
 	const bool ice40 = use == Use::Ice40;
-	const uint8_t mode = ice40 ? 3 : 0;
+	const uint8_t mode = use == Use::Nor || use == Use::GateMate ? 0 : 3;
 	if (use != Use::Nor && !(caps[4] & 0x08))
 		throw std::runtime_error("ProbeX: SPI configuration GPIO is unavailable");
 	if (request_limit <= transfer_header || caps[2] == 0 || !(caps[3] & (1U << mode)) ||
@@ -59,6 +59,8 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	hz = std::min(hz ? hz : 1000000U, max_hz);
 	if (ice40 && (hz < 1000000U || hz > 25000000U))
 		throw std::runtime_error("ProbeX: iCE40 configuration requires 1 to 25 MHz");
+	if (use == Use::EfinixT8 && hz > 25000000U)
+		throw std::runtime_error("ProbeX: Trion T8 SPI Passive x1 supports up to 25 MHz");
 	if (hz < min_hz)
 		throw std::runtime_error("ProbeX: requested SPI clock below the supported minimum");
 	const auto opened = command(spi, {open_config, uint8_t(hz), uint8_t(hz >> 8),
@@ -199,6 +201,26 @@ void ProbeXSpi::configureGateMate(const uint8_t *data, uint32_t length)
 		std::this_thread::sleep_for(500us);
 	} while (std::chrono::steady_clock::now() < deadline);
 	throw std::runtime_error("ProbeX: GateMate configuration did not report success");
+}
+
+void ProbeXSpi::configureEfinix(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+
+	// Trion AN006 and Titanium AN033. Keep slave select low from reset through the tail clocks.
+	command(spi, {shift_bytes, begin, 0, 0, 0}, 2);
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(100us);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: Efinix CDONE stayed high in reset");
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(100us); // Covers Ti60's 32 us and T8's 1.2 us tDMIN.
+	transfer(nullptr, data, nullptr, length, true);
+	transfer(nullptr, nullptr, nullptr, 13, true); // 104 clocks after the last data byte.
+	std::this_thread::sleep_for(1us);
+	if (command(spi, {config_io}, 3)[2] != 1)
+		throw std::runtime_error("ProbeX: Efinix CDONE stayed low after 104 clocks");
+	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
 }
 
 int ProbeXSpi::spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx, uint32_t len)

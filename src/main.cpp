@@ -838,20 +838,27 @@ int spi_comm(struct arguments args, const cable_t &cable,
 		else if (args.board == "titanium_ti60_f225")
 			efinix_part = "ti60f225";
 #endif
+		const bool efinix_passive = efinix_part && args.prg_type == Device::WR_SRAM;
 		if (args.pin_config || (!efinix_part && board && (board->manufacturer != "none" || board->reset_pin)) ||
-		    args.prg_type == Device::WR_SRAM || args.enable_quad || args.disable_quad) {
+		    (args.prg_type == Device::WR_SRAM && !efinix_passive) || args.enable_quad || args.disable_quad) {
 			printError("ProbeX: direct SPI uses fixed pins and a directly accessible single-lane SPI NOR");
 			return EXIT_FAILURE;
 		}
 		try {
 			std::unique_ptr<ConfigBitstreamParser> image;
 #ifdef ENABLE_EFINIX_SUPPORT
-			if (efinix_part && !args.detect && !args.detect_flash && args.prg_type != Device::RD_FLASH &&
-			    (!args.bit_file.empty() || !args.file_type.empty())) {
+			if (efinix_passive && (args.detect || args.detect_flash))
+				throw std::runtime_error("ProbeX: Efinix SPI Passive configures SRAM without probing Flash");
+			if (efinix_passive ||
+			    (efinix_part && !args.detect && !args.detect_flash && args.prg_type != Device::RD_FLASH &&
+			     (!args.bit_file.empty() || !args.file_type.empty()))) {
 				const auto type = args.file_type.empty() ?
 					args.bit_file.substr(args.bit_file.find_last_of('.') + 1) : args.file_type;
+				const char *image_required = efinix_passive ?
+					"ProbeX: Efinix SRAM requires a SPI Passive x1 .hex image" :
+					"ProbeX: Efinix SPI Flash requires a SPI Active .hex image";
 				if (type != "hex")
-					throw std::runtime_error("ProbeX: Efinix SPI Flash requires a SPI Active .hex image");
+					throw std::runtime_error(image_required);
 				image = std::make_unique<EfinixHexParser>(args.bit_file);
 				if (image->parse() != EXIT_SUCCESS || image->getLength() == 0)
 					throw std::runtime_error("ProbeX: invalid or empty Efinix .hex image");
@@ -860,8 +867,19 @@ int spi_comm(struct arguments args, const cable_t &cable,
 					       [](unsigned char ch) { return std::tolower(ch); });
 				if (device != efinix_part)
 					throw std::runtime_error("ProbeX: Efinix image device mismatch for " + args.board);
-				if (image->getHeaderVal("mode") != "active")
-					throw std::runtime_error("ProbeX: Efinix SPI Flash requires a SPI Active .hex image");
+				if (image->getHeaderVal("mode") != (efinix_passive ? "passive" : "active") ||
+				    (efinix_passive && image->getHeaderVal("width") != "1"))
+					throw std::runtime_error(image_required);
+			}
+			if (efinix_passive) {
+				const auto use = args.board == "xyloni_spi" ?
+					ProbeXSpi::Use::EfinixT8 : ProbeXSpi::Use::EfinixTi60;
+				{
+					ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, use);
+					spi.configureEfinix(image->getData(), image->getLength() / 8);
+				}
+				printSuccess("Efinix SPI configuration complete (CDONE high)");
+				return EXIT_SUCCESS;
 			}
 #endif
 			ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num);
