@@ -984,7 +984,8 @@ void Xilinx::program_spi(ConfigBitstreamParser * bit, std::string extention,
 	} else {
 		const uint8_t *data = bit->getData();
 		int length = bit->getLength() / 8;
-		if (!FlashInterface::write(offset, data, length, unprotect_flash))
+		if (!FlashInterface::write(offset, data, length, unprotect_flash,
+				_fpga_family == ARTIX_FAMILY))
 			throw std::runtime_error("SPI flash write failed");
 	}
 }

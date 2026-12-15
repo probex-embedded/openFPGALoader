@@ -1129,7 +1129,7 @@ bool Lattice::program_extFlash(unsigned int offset, bool unprotect_flash)
 		ret = FlashInterface::write(parser->getRecords(), unprotect_flash, true);
 	} else {
 		ret = FlashInterface::write(offset, _bit->getData(), _bit->getLength() / 8,
-			unprotect_flash);
+			unprotect_flash, _fpga_family == ECP5_FAMILY);
 	}
 
 	delete _bit;
