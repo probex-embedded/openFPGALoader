@@ -3,6 +3,7 @@
 #define SRC_PROBEXJTAG_HPP_
 
 #include "jtagInterface.hpp"
+#include <deque>
 #include "libusb_ll.hpp"
 
 class ProbeXJtag : public JtagInterface, private libusb_ll {
@@ -30,6 +31,8 @@ class ProbeXJtag : public JtagInterface, private libusb_ll {
 		   bool tms_level, bool tdi_level, bool end);
 
 	Bytes _pending;
+	std::deque<uint16_t> _tags;
+	uint16_t _tag = 0;
 	std::vector<uint32_t> _rates;
 	unsigned _packet_size = 0;
 	uint32_t _chunk_bits = 0;

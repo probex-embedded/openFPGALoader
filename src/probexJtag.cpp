@@ -9,7 +9,8 @@
 namespace {
 constexpr uint8_t control = 0;
 constexpr uint8_t raw_jtag = 2;
-constexpr unsigned max_payload = 8192;
+constexpr unsigned max_payload = 8180;
+constexpr unsigned frame_header = 8;
 constexpr uint8_t out_ep = 0x02;
 constexpr uint8_t in_ep = 0x81;
 constexpr int timeout_ms = 5000;
@@ -48,7 +49,9 @@ ProbeXJtag::ProbeXJtag(uint32_t hz, int8_t verbose, const cable_t &cable, const 
 		throw std::runtime_error("ProbeX: cannot read USB OUT packet size");
 	_packet_size = packet_size;
 
-	const auto hello = command(control, {1, 1, 1, 0, 0, 0x20}, 11);
+	const auto hello = command(control, {1, 2, 2, 0, 0xf4, 0x1f}, 15);
+	if (hello[2] != 2)
+		throw std::runtime_error("ProbeX: USB protocol V2 required");
 	const auto info = command(raw_jtag, {1, 1}, 42);
 	const unsigned limit = std::min(max_payload, load16(&hello[5]));
 	if (limit < 8 || !(load32(&info[6]) & 1))
@@ -108,8 +111,14 @@ int ProbeXJtag::setClkFreq(uint32_t hz)
 
 void ProbeXJtag::send(uint8_t tunnel, const Bytes &payload)
 {
-	Bytes packet{tunnel, 0, uint8_t(payload.size()), uint8_t(payload.size() >> 8)};
-	packet.insert(packet.end(), payload.begin(), payload.end());
+	if (payload.empty() || payload.size() - 1 > max_payload || _tags.size() >= 2)
+		throw std::runtime_error("ProbeX: invalid request or full USB request queue");
+	if (++_tag == 0)
+		_tag = 1;
+	const auto size = payload.size() - 1;
+	Bytes packet{tunnel, 0, uint8_t(_tag), uint8_t(_tag >> 8),
+		uint8_t(size), uint8_t(size >> 8), payload[0], 0};
+	packet.insert(packet.end(), payload.begin() + 1, payload.end());
 	int sent = 0;
 	if (!_healthy || !bulk_write(out_ep, packet.data(), packet.size(), &sent, timeout_ms) ||
 	    size_t(sent) != packet.size() ||
@@ -118,12 +127,13 @@ void ProbeXJtag::send(uint8_t tunnel, const Bytes &payload)
 		_healthy = false;
 		throw std::runtime_error("ProbeX: USB OUT failed");
 	}
+	_tags.push_back(_tag);
 }
 
 ProbeXJtag::Bytes ProbeXJtag::receive(uint8_t tunnel, uint8_t opcode)
 {
 	const auto read = [this]() {
-		std::array<uint8_t, max_payload + 4> buffer;
+		std::array<uint8_t, max_payload + frame_header> buffer;
 		int count = 0;
 		if (!bulk_read(in_ep, buffer.data(), buffer.size(), &count, timeout_ms) || count <= 0) {
 			_healthy = false;
@@ -131,21 +141,22 @@ ProbeXJtag::Bytes ProbeXJtag::receive(uint8_t tunnel, uint8_t opcode)
 		}
 		_pending.insert(_pending.end(), buffer.begin(), buffer.begin() + count);
 	};
-	while (_pending.size() < 4)
+	while (_pending.size() < frame_header)
 		read();
-	const unsigned size = load16(&_pending[2]);
-	if (_pending[0] != tunnel || (_pending[1] != 1 && _pending[1] != 5) || size < 2 || size > max_payload) {
+	const unsigned size = load16(&_pending[4]);
+	const uint8_t status = _pending[7];
+	if (_tags.empty() || load16(&_pending[2]) != _tags.front() ||
+	    _pending[0] != tunnel || _pending[6] != opcode || status > 0x0f ||
+	    _pending[1] != (status ? 5 : 1) || size > max_payload) {
 		_healthy = false;
-		throw std::runtime_error("ProbeX: invalid USB reply header");
+		throw std::runtime_error("ProbeX: invalid V2 USB reply header");
 	}
-	while (_pending.size() < 4 + size)
+	while (_pending.size() < frame_header + size)
 		read();
-	Bytes reply(_pending.begin() + 4, _pending.begin() + 4 + size);
-	_pending.erase(_pending.begin(), _pending.begin() + 4 + size);
-	if (reply[0] != opcode) {
-		_healthy = false;
-		throw std::runtime_error("ProbeX: unexpected reply opcode");
-	}
+	Bytes reply{opcode, status};
+	reply.insert(reply.end(), _pending.begin() + frame_header, _pending.begin() + frame_header + size);
+	_pending.erase(_pending.begin(), _pending.begin() + frame_header + size);
+	_tags.pop_front();
 	return reply;
 }
 
