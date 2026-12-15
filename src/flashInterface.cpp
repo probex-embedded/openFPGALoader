@@ -4,6 +4,7 @@
  */
 
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -202,11 +203,30 @@ uint32_t required_nor_value(const char *name, int base, uint32_t maximum)
 	return static_cast<uint32_t>(parsed);
 }
 
+bool matches_board_nor(uint32_t detected)
+{
+	const char *value = std::getenv("OPENFPGALOADER_REQUIRED_NOR_JEDEC");
+	if (!value)
+		return true;
+	bool match = false;
+	for (;;) {
+		if (std::strspn(value, "0123456789abcdefABCDEF") != 6 ||
+				(value[6] && value[6] != ','))
+			throw std::runtime_error("Invalid board NOR JEDEC list");
+		const auto id = std::strtoul(value, nullptr, 16);
+		if (!id)
+			throw std::runtime_error("Invalid board NOR JEDEC list");
+		match = match || id == detected;
+		if (!value[6])
+			return match;
+		value += 7;
+	}
+}
+
 void check_board_nor(SPIFlash &flash, uint32_t capacity)
 {
 	const auto required_capacity = required_nor_value("OPENFPGALOADER_REQUIRED_NOR_BYTES", 10, UINT32_MAX);
-	const auto required_jedec = required_nor_value("OPENFPGALOADER_REQUIRED_NOR_JEDEC", 16, 0xffffff);
-	if (required_jedec && flash.jedec_id() != required_jedec)
+	if (!matches_board_nor(flash.jedec_id()))
 		throw std::runtime_error("Detected NOR JEDEC ID does not match the board profile");
 	if ((capacity && flash.capacity_bytes() != capacity) ||
 			(required_capacity && flash.capacity_bytes() != required_capacity))

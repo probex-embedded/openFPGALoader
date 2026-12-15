@@ -38,6 +38,23 @@ typedef struct {
 } flash_t;
 
 static std::map <uint32_t, flash_t> flash_list = {
+	{0x010215, {
+		.manufacturer = "spansion",
+		.model = "S25FL032P",
+		.nr_sector = 64,
+		.sector_erase = true,
+		// The 4 KiB erase command only applies to the parameter region.
+		.subsector_erase = false,
+		.has_extended = true,
+		.tb_otp = true,
+		.tb_offset = (1 << 5),
+		.tb_register = CONFR,
+		.bp_len = 3,
+		.bp_offset = {(1 << 2), (1 << 3), (1 << 4), 0},
+		.quad_register = CONFR,
+		.quad_mask = (1 << 1),
+		.global_lock = false,
+	}},
 	{0x010216, {
 		.manufacturer = "spansion",
 		.model = "S25FL064P / EPCS64",
@@ -602,14 +619,14 @@ static std::map <uint32_t, flash_t> flash_list = {
 		/* https://www.macronix.com/Lists/Datasheet/Attachments/8933/MX25L3233F,%203V,%2032Mb,%20v1.7.pdf */
 		.manufacturer = "Macronix",
 		.model = "MX25L3233F",
-		.nr_sector = 256,
+		.nr_sector = 64,
 		.sector_erase = true,
 		.subsector_erase = true,
 		.has_extended = false,
 		.tb_otp = true,
 		.tb_offset = (1 << 3),
 		.tb_register = CONFR,
-		.bp_len = 5,
+		.bp_len = 4,
 		.bp_offset = {(1 << 2), (1 << 3), (1 << 4), (1 << 5)},
 		.quad_register = STATR,
 		.quad_mask = (1 << 6),
