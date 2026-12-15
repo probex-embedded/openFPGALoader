@@ -788,9 +788,12 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 		return EXIT_FAILURE;
 	}
 	if (expected_jedec && flash.jedec_id() != expected_jedec) {
-		printError(expected_jedec == 0x20bb22 ?
-			"Agilex 5 JIC requires an MT25QU02G Flash" :
-			"Cyclone 10 GX JIC requires an MT25QU01G Flash");
+		if (expected_jedec == 0x20bb19)
+			printError("AXE5000 JIC requires an MT25QU256 Flash");
+		else if (expected_jedec == 0x20bb22)
+			printError("Agilex 5 JIC requires an MT25QU02G Flash");
+		else
+			printError("Cyclone 10 GX JIC requires an MT25QU01G Flash");
 		return EXIT_FAILURE;
 	}
 	flash.display_status_reg();
