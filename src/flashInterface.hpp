@@ -49,7 +49,7 @@ class FlashInterface {
 	 * \return false when something fails
 	 */
 	bool write(uint32_t offset, const uint8_t *data, uint32_t len,
-		bool unprotect_flash);
+		bool unprotect_flash, bool preserve_neighbors = false);
 
 	bool write(const std::vector<FlashDataSection>&sections,
 		bool unprotect_flash, bool full_erase=false);

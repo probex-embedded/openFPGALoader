@@ -788,40 +788,8 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 				return EXIT_FAILURE;
 			image = raw.get();
 		}
-		const auto length = image->getLength() / 8;
-		if (length <= 0 || uint64_t(args.offset) + length > INT_MAX) {
-			printError("Error: invalid direct SPI Flash write range");
-			return EXIT_FAILURE;
-		}
-		uint32_t address = args.offset;
-		uint32_t size = length;
-		const uint8_t *data = image->getData();
-		std::vector<uint8_t> with_neighbors;
-		if (const uint32_t capacity = flash.capacity_bytes()) {
-			const uint32_t end = address + size;
-			if (end > capacity) {
-				printError("flash overflow");
-				return EXIT_FAILURE;
-			}
-			const uint32_t mask = flash.erase_granularity() - 1;
-			const uint32_t head = address & mask;
-			const uint32_t tail = (-end) & mask;
-			if (head || tail) {
-				address -= head;
-				with_neighbors.resize(head + size + tail);
-				if ((head && flash.read(address, with_neighbors.data(), head) != 0) ||
-				    (tail && flash.read(end, with_neighbors.data() + head + size, tail) != 0)) {
-					printError("Error: could not read adjacent Flash bytes before erase");
-					return EXIT_FAILURE;
-				}
-				std::copy_n(data, size, with_neighbors.begin() + head);
-				data = with_neighbors.data();
-				size = with_neighbors.size();
-			}
-		}
-		if (flash.erase_and_prog(address, data, size) != 0)
-			return EXIT_FAILURE;
-		if (args.verify && !flash.verify(address, data, size, read_burst))
+		if (!flash.program_range(args.offset, image->getData(), image->getLength() / 8,
+					 args.verify, read_burst))
 			return EXIT_FAILURE;
 	}
 

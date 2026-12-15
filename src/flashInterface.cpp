@@ -213,7 +213,7 @@ bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 }
 
 bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
-		bool unprotect_flash)
+		bool unprotect_flash, bool preserve_neighbors)
 {
 	bool ret = true;
 	if (!prepare_flash_access())
@@ -224,10 +224,13 @@ bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
 		SPIFlash flash(this, unprotect_flash, _spif_verbose);
 		restore_flash_access_frequency();
 		flash.read_status_reg();
-		if (flash.erase_and_prog(offset, data, len) == -1)
-			ret = false;
-		if (_spif_verify && ret)
-			ret = flash.verify(offset, data, len, _spif_rd_burst);
+		if (preserve_neighbors) {
+			ret = flash.program_range(offset, data, len, _spif_verify, _spif_rd_burst);
+		} else {
+			ret = flash.erase_and_prog(offset, data, len) == 0;
+			if (_spif_verify && ret)
+				ret = flash.verify(offset, data, len, _spif_rd_burst);
+		}
 	} catch (std::exception &e) {
 		printError(e.what());
 		ret = false;

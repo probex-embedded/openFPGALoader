@@ -42,6 +42,7 @@ class SPIFlash {
 	public:
 		SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epcql1024 = false);
 		uint32_t jedec_id() const { return _jedec_id >> 8; }
+		bool program_range(uint32_t offset, const uint8_t *data, uint32_t len, bool verify, int read_burst);
 		uint32_t capacity_bytes() const { return _flash_model ? _flash_model->nr_sector * 65536U : 0; }
 		uint32_t erase_granularity() const { return _flash_model && _flash_model->subsector_erase ? 4096U : 65536U; }
 		/* power */

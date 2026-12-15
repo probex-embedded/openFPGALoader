@@ -259,8 +259,7 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 			break;
 		case FLASH_MODE:
 			if (_jtag)
-				ret = FlashInterface::write(offset, const_cast<uint8_t *>(data),
-					length, unprotect_flash);
+				ret = FlashInterface::write(offset, data, length, unprotect_flash, true);
 			else {
 #ifdef USE_LIBFTDI
 				ret = programSPI(offset, data, length, unprotect_flash);

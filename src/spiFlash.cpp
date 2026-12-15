@@ -8,6 +8,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <algorithm>
+#include <climits>
 #include <cmath>
 #include <map>
 #include <iostream>
@@ -620,6 +622,42 @@ bool SPIFlash::erase_and_prog(const std::vector<FlashDataSection> &sections, boo
 	}
 
 	return true;
+}
+
+bool SPIFlash::program_range(uint32_t offset, const uint8_t *data, uint32_t len,
+		bool check, int read_burst)
+{
+	if (len == 0 || uint64_t(offset) + len > INT_MAX) {
+		printError("Error: invalid SPI Flash write range");
+		return false;
+	}
+
+	std::vector<uint8_t> with_neighbors;
+	if (const uint32_t capacity = capacity_bytes()) {
+		const uint32_t end = offset + len;
+		if (end > capacity) {
+			printError("flash overflow");
+			return false;
+		}
+		const uint32_t mask = erase_granularity() - 1;
+		const uint32_t head = offset & mask;
+		const uint32_t tail = (-end) & mask;
+		if (head || tail) {
+			offset -= head;
+			with_neighbors.resize(head + len + tail);
+			if ((head && read(offset, with_neighbors.data(), head) != 0) ||
+			    (tail && read(end, with_neighbors.data() + head + len, tail) != 0)) {
+				printError("Error: could not read adjacent Flash bytes before erase");
+				return false;
+			}
+			std::copy_n(data, len, with_neighbors.begin() + head);
+			data = with_neighbors.data();
+			len = with_neighbors.size();
+		}
+	}
+
+	return erase_and_prog(offset, data, len) == 0 &&
+		(!check || verify(offset, data, len, read_burst));
 }
 
 int SPIFlash::erase_and_prog(int base_addr, const uint8_t *data, int len)
