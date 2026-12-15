@@ -156,7 +156,9 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epc
 	reset();
 	power_up();
 	read_id();
-	_use_4b_opcodes = is_w25q512jv(jedec_id()) || is_macronix_dedicated_4b(jedec_id());
+	// IS25WP256D dedicated commands work in either global address mode.
+	_use_4b_opcodes = jedec_id() == 0x9d7019 || is_w25q512jv(jedec_id()) ||
+		is_macronix_dedicated_4b(jedec_id());
 
 	/* A Micron flash larger than 16MB leaves reset in the address mode set
 	 * by its nonvolatile configuration register, and Intel Active Serial

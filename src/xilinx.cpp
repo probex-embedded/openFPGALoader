@@ -987,7 +987,7 @@ void Xilinx::program_spi(ConfigBitstreamParser * bit, std::string extention,
 		if (!FlashInterface::write(offset, data, length, unprotect_flash,
 				_fpga_family == ARTIX_FAMILY || _fpga_family == SPARTAN3_FAMILY ||
 				_fpga_family == SPARTAN6_FAMILY || _fpga_family == KINTEXUS_FAMILY ||
-				_fpga_family == VIRTEXUSP_FAMILY))
+				_fpga_family == VIRTEXUSP_FAMILY || _fpga_family == ARTIXUSP_FAMILY))
 			throw std::runtime_error("SPI flash write failed");
 	}
 }
