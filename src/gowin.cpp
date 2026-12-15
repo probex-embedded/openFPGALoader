@@ -357,7 +357,7 @@ void Gowin::programFlash()
 
 void Gowin::programExtFlash(unsigned int offset, bool unprotect_flash)
 {
-	if (!FlashInterface::write(offset, _fs->getData(), _fs->getLength() / 8, unprotect_flash))
+	if (!FlashInterface::write(offset, _fs->getData(), _fs->getLength() / 8, unprotect_flash, true))
 		throw std::runtime_error("Gowin external Flash programming failed");
 }
 
