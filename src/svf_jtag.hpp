@@ -21,7 +21,7 @@ class SVF_jtag {
 
 	private:
 	typedef struct {
-		uint32_t len;
+		uint32_t len = 0;
 		std::string tdo;
 		std::string tdi;
 		std::string mask;
@@ -31,6 +31,7 @@ class SVF_jtag {
 		void split_str(const std::string &str, std::vector<std::string> &vparse);
 		void clear_XYR(svf_XYR &t);
 		void parse_XYR(const std::vector<std::string> &vstr/*, svf_stat &svfs*/, svf_XYR &t);
+		void shift_scan(const svf_XYR &scan, bool instruction);
 		void parse_runtest(const std::vector<std::string> &vstr);
 		void handle_instruction(const std::vector<std::string> &vstr);
 

@@ -15,6 +15,8 @@
 #include <iostream>
 #include <sstream>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <map>
 #include <vector>
 
@@ -80,12 +82,9 @@ void SVF_jtag::parse_XYR(std::vector<std::string> const &vstr, svf_XYR &t)
 	std::string s;
 	std::string full_line;
 	full_line.reserve(1276);
-	int write_data = -1;
-
-	if (vstr[0][0] == 'S')
-		write_data = ((vstr[0][1] == 'I') ? 0 : 1);
-
-	uint32_t new_length = stoul(vstr[1]);
+	const auto new_length = stoul(vstr[1]);
+	if (new_length > static_cast<unsigned long>(std::numeric_limits<int>::max()))
+		throw std::runtime_error("SVF scan exceeds the JTAG bit limit");
 	if (new_length != t.len) {
 		clear_XYR(t);
 	}
@@ -150,49 +149,106 @@ void SVF_jtag::parse_XYR(std::vector<std::string> const &vstr, svf_XYR &t)
 			full_line.clear();
 		}
 	}
-	if (write_data != -1) {
-		size_t byte_len = (t.len + 7) / 8;
-		if (byte_len == 0)
-			return;
-		unsigned char *write_buffer = parse_hex(t.tdi, byte_len, 0);
-		if (!t.smask.empty()) {
-			unsigned char *smaskbuff = parse_hex(t.smask, byte_len, 0);
-			for (unsigned int b = 0; b < byte_len; b++) {
-				write_buffer[b] &= smaskbuff[b];
+	if (vstr[0][0] == 'S')
+		shift_scan(t, vstr[0][1] == 'I');
+}
+
+static void append_scan_bits(std::vector<uint8_t> &out, const uint8_t *in, size_t offset, size_t bits)
+{
+	const unsigned shift = offset % 8;
+	size_t byte = offset / 8;
+	for (size_t bit = 0; bit < bits; bit += 8, ++byte) {
+		const size_t width = std::min<size_t>(8, bits - bit);
+		const unsigned value = in[bit / 8] & ((1U << width) - 1);
+		out[byte] |= value << shift;
+		if (width + shift > 8)
+			out[byte + 1] |= value >> (8 - shift);
+	}
+}
+
+void SVF_jtag::shift_scan(const svf_XYR &scan, bool instruction)
+{
+	const auto &header = instruction ? hir : hdr;
+	const auto &trailer = instruction ? tir : tdr;
+	const bool padded = header.len || trailer.len;
+	const bool capture = !header.tdo.empty() || !scan.tdo.empty() || !trailer.tdo.empty();
+	const uint64_t bits = static_cast<uint64_t>(header.len) + scan.len + trailer.len;
+	if (bits > std::numeric_limits<int>::max())
+		throw std::runtime_error("SVF scan with padding exceeds the JTAG bit limit");
+	const size_t bytes = (bits + 7) / 8;
+	const auto end_state = instruction ? _endir : _enddr;
+	std::vector<uint8_t> data, expected, mask, captured;
+	std::unique_ptr<uint8_t[]> target_data, target_expected, target_mask;
+
+	if (capture)
+		captured.resize(bytes);
+	const auto apply_smask = [](const svf_XYR &part, uint8_t *tdi, size_t count) {
+		if (!part.smask.empty()) {
+			std::unique_ptr<uint8_t[]> smask(parse_hex(part.smask, count, false));
+			for (size_t byte = 0; byte < count; ++byte)
+				tdi[byte] &= smask[byte];
+		}
+	};
+
+	if (padded) {
+		data.resize(bytes);
+		if (capture) {
+			expected.resize(bytes);
+			mask.resize(bytes);
+		}
+		size_t offset = 0;
+		for (const auto *part : {&header, &scan, &trailer}) {
+			if (!part->len)
+				continue;
+			const size_t count = (part->len + 7U) / 8;
+			std::unique_ptr<uint8_t[]> tdi(parse_hex(part->tdi, count, false));
+			apply_smask(*part, tdi.get(), count);
+			append_scan_bits(data, tdi.get(), offset, part->len);
+			if (!part->tdo.empty()) {
+				std::unique_ptr<uint8_t[]> tdo(parse_hex(part->tdo, count, false));
+				std::unique_ptr<uint8_t[]> tdo_mask(parse_hex(part->mask, count, part->mask.empty()));
+				append_scan_bits(expected, tdo.get(), offset, part->len);
+				append_scan_bits(mask, tdo_mask.get(), offset, part->len);
 			}
-			delete[] smaskbuff;
+			offset += part->len;
 		}
-		unsigned char *read_buffer = NULL;
-		if (!t.tdo.empty()) {
-			read_buffer = new unsigned char[byte_len];
-			read_buffer[byte_len - 1] = 0;  // clear the last byte which may not be full;
-		} else {
-			read_buffer = NULL;
-		}
-		if (write_data == 0)
-			_jtag->shiftIR(write_buffer, read_buffer, t.len, _endir);
+		// The SVF already includes the complete chain. Do not insert the
+		// implicit BYPASS padding of shiftIR/shiftDR a second time.
+		const auto shift_state = instruction ? Jtag::SHIFT_IR : Jtag::SHIFT_DR;
+		_jtag->set_state(shift_state);
+		_jtag->read_write(data.data(), capture ? captured.data() : nullptr, bits, end_state != shift_state);
+		_jtag->set_state(end_state);
+	} else {
+		target_data.reset(parse_hex(scan.tdi, bytes, false));
+		apply_smask(scan, target_data.get(), bytes);
+		auto *tdo = capture ? captured.data() : nullptr;
+		if (instruction)
+			_jtag->shiftIR(target_data.get(), tdo, bits, end_state);
 		else
-			_jtag->shiftDR(write_buffer, read_buffer, t.len, _enddr);
-		if (!t.tdo.empty()) {
-			unsigned char *tdobuf = parse_hex(t.tdo, byte_len, 0);
-			unsigned char *maskbuf = parse_hex(t.mask, byte_len, t.mask.empty() ? 1 : 0);
-			for (size_t i = 0; i < byte_len; i++) {
-				if ((read_buffer[i] ^ tdobuf[i]) & maskbuf[i]) {
-					std::cerr << "TDO value ";
-					for (int j = byte_len - 1; j >= 0; j--) {
-						std::cerr << std::setw(2) << std::setfill('0') << std::uppercase << std::hex << int(read_buffer[j]);
-					}
-					std::cerr << " isn't the one expected: " << std::uppercase << t.tdo << std::endl;
-					delete[] tdobuf;
-					delete[] maskbuf;
-					throw std::exception();
-				}
-			}
-			delete[] tdobuf;
-			delete[] maskbuf;
+			_jtag->shiftDR(target_data.get(), tdo, bits, end_state);
+		if (capture) {
+			target_expected.reset(parse_hex(scan.tdo, bytes, false));
+			target_mask.reset(parse_hex(scan.mask, bytes, scan.mask.empty()));
+			if (bits % 8)
+				target_mask[bytes - 1] &= (1U << (bits % 8)) - 1;
 		}
-		delete[] write_buffer;
-		delete[] read_buffer;
+	}
+
+	if (!capture)
+		return;
+	const auto *check_mask = padded ? mask.data() : target_mask.get();
+	const auto *check_tdo = padded ? expected.data() : target_expected.get();
+	for (size_t byte = 0; byte < bytes; ++byte) {
+		if ((captured[byte] ^ check_tdo[byte]) & check_mask[byte]) {
+			std::cerr << "TDO value ";
+			for (auto it = captured.rbegin(); it != captured.rend(); ++it)
+				std::cerr << std::setw(2) << std::setfill('0') << std::uppercase << std::hex << int(*it);
+			std::cerr << " isn't the one expected";
+			if (!padded)
+				std::cerr << ": " << std::uppercase << scan.tdo;
+			std::cerr << std::dec << std::endl;
+			throw std::runtime_error("SVF masked TDO mismatch");
+		}
 	}
 }
 
@@ -272,9 +328,6 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		parse_runtest(vstr);
 	} else if (!vstr[0].compare("HIR")) {
 		parse_XYR(vstr, hir);
-		if (hir.len > 0) {
-			std::cerr << "HIR length supported is only 0 " << std::endl;
-		}
 		if (_verbose) {
 			std::cout << "HIR" << std::endl;
 			std::cout << "\tlen   : " << hir.len << std::endl;
@@ -285,9 +338,6 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		}
 	} else if (!vstr[0].compare("HDR")) {
 		parse_XYR(vstr, hdr);
-		if (hdr.len > 0) {
-			std::cerr << "HDR length supported is only 0" << std::endl;
-		}
 		if (_verbose) {
 			std::cout << "HDR" << std::endl;
 			std::cout << "\tlen   : " << hdr.len << std::endl;
@@ -320,9 +370,6 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		}
 	} else if (!vstr[0].compare("TDR")) {
 		parse_XYR(vstr, tdr);
-		if (tdr.len > 0) {
-			std::cerr << "TDR length supported is only 0" << std::endl;
-		}
 		if (_verbose) {
 			std::cout << "TDR" << std::endl;
 			std::cout << "\tlen   : " << tdr.len << std::endl;
@@ -333,9 +380,6 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		}
 	} else if (!vstr[0].compare("TIR")) {
 		parse_XYR(vstr, tir);
-		if (tir.len > 0) {
-			std::cerr << "TIR length supported is only 0" << std::endl;
-		}
 		if (_verbose) {
 			std::cout << "TIR" << std::endl;
 			std::cout << "\tlen   : " << tir.len << std::endl;
