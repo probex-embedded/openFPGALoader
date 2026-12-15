@@ -577,6 +577,12 @@ void Altera::max10_program(unsigned int offset)
 	POFParser _bit(_filename, _verbose);
 	if (_bit.parse() != EXIT_SUCCESS)
 		throw std::runtime_error("Invalid MAX 10 POF");
+	const auto part_name = _bit.getHeaderVal("part_name");
+	const auto &detected_model = fpga_list.at(_idcode).model;
+	// The POF names the package, which is not encoded in the JTAG IDCODE.
+	if (part_name.compare(0, detected_model.size(), detected_model) != 0)
+		throw std::runtime_error("MAX 10 POF part " + part_name +
+			" does not match detected " + detected_model);
 	_bit.displayHeader();
 
 	/*
