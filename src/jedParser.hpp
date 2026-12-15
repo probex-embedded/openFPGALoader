@@ -38,6 +38,7 @@ class JedParser: public ConfigBitstreamParser {
 			return _data_list[id].data;
 		}
 		std::string noteForSection(int id) {return _data_list[id].associatedPrevNote;}
+		bool hasFeatureBits() const {return _has_feabits;}
 		uint32_t feabits() {return _feabits;}
 		uint64_t featuresRow() {return _featuresRow;}
 

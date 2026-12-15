@@ -94,6 +94,7 @@ class Lattice: public Device, FlashInterface {
 		int get_statusreg_size();
 
 		bool program_intFlash(ConfigBitstreamParser *_cbp);
+		bool verifyFlashPages(const std::vector<std::string> &data, uint8_t command);
 		bool program_extFlash(unsigned int offset, bool unprotect_flash);
 		bool wr_rd(uint8_t cmd, uint8_t *tx, int tx_len,
 				uint8_t *rx, int rx_len, bool verbose = false);

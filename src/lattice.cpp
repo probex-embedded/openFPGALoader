@@ -12,7 +12,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <iomanip>
+#include <map>
 #include <iostream>
 #include <list>
 #include <stdexcept>
@@ -89,6 +91,7 @@
 #define READ_BUSY_FLAG					0xF0		/* LSC_CHECK_BUSY */
 #  define CHECK_BUSY_FLAG_BUSY          (1 << 7)
 /* The busy flag defines bit 7 as busy, but busy flags returns 1 for busy (bit 0). */
+#define REG_UFM_FLASH                   0xCA        /* LSC_READ_UFM */
 #define REG_CFG_FLASH					0x73		/* LSC_READ_INCR_NV */
 #define PROG_FEATURE_ROW				0xE4		/* LSC_PROG_FEATURE */
 #define READ_FEATURE_ROW        		0xE7		/* LSC_READ_FEATURE */
@@ -526,8 +529,9 @@ bool Lattice::program_mem()
 		_jtag->toggleClk(2);
 	}
 
-	uint8_t tmp[1024];
-	int size = 1024;
+	// MachXO2 bursts can fill both queued Raw JTAG USB transfers.
+	uint8_t tmp[8192];
+	int size = _fpga_family == MACHXO2_FAMILY ? sizeof(tmp) : 1024;
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 
 	ProgressBar progress("Loading", length, 50, _quiet);
@@ -535,7 +539,7 @@ bool Lattice::program_mem()
 	for (int i = 0; i < length; i += size) {
 		progress.display(i);
 
-		if (length < i + size) {
+		if (length <= i + size) {
 			size = length-i;
 			next_state = Jtag::RUN_TEST_IDLE;
 		}
@@ -569,6 +573,11 @@ bool Lattice::program_mem()
 		uint32_t status_val = 0;
 		if (_fpga_family == MACHXO3D_FAMILY)
 			status_mask = REG_STATUS_MACHXO3D_CNF_CHK_MASK;
+		else if (_fpga_family == MACHXO2_FAMILY) {
+			status_val = REG_STATUS_DONE;
+			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
+				| REG_STATUS_CNF_CHK_MASK;
+		}
 		else if (_fpga_family == NEXUS_FAMILY) {
 			status_val = REG_STATUS_DONE;
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
@@ -582,6 +591,10 @@ bool Lattice::program_mem()
 		} else {
 			progress.fail();
 			displayReadReg(readStatusReg());
+			if (_fpga_family == MACHXO2_FAMILY) {
+				DisableISC();
+				_jtag->go_test_logic_reset();
+			}
 			return false;
 		}
 
@@ -637,103 +650,165 @@ bool Lattice::program_mem()
 	return true;
 }
 
-bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
+/* A Diamond JEDEC can carry configuration, EBR initialization and TAG
+ * pages. Use the actual die's address space, including parts sharing an ID.
+ */
+static bool machxo2_flash_data(JedParser &jed, uint32_t id,
+		std::vector<std::string> &cfg,
+		std::map<size_t, std::vector<std::string>> &ufm)
 {
-	uint64_t featuresRow;
-	uint16_t ufm_start = 0;
-	uint16_t feabits;
-	uint8_t eraseMode = 0;
-	std::vector<std::string> ufm_data, cfg_data, ebr_data;
-
-	/* bypass */
-	wr_rd(0xff, NULL, 0, NULL, 0);
-	/* ISC Enable 0xC6 followed by
-	 * 0x08 (Enable nVCM/Flash Normal mode */
-	printInfo("Enable configuration: ", false);
-	if (!EnableISC(0x08)) {
-		printError("FAIL");
-		displayReadReg(readStatusReg());
+	const size_t cfg_pages[] = {575, 1151, 2175, 3198, 5758, 9211};
+	const size_t ufm_pages[] = {0, 191, 511, 639, 767, 2046};
+	const size_t density = (id >> 12) & 7;
+	if (density >= sizeof(cfg_pages) / sizeof(cfg_pages[0]))
 		return false;
-	} else {
-		printSuccess("DONE");
-	}
 
-	//  If file is a jed -> classic approach for
-	//  all machXO
-	if (_file_extension == "jed") {
-		JedParser *_jed = reinterpret_cast<JedParser *>(_cbp);
-		for (size_t i = 0; i < _jed->nb_section(); i++) {
-			std::string note = _jed->noteForSection(i);
-			if (note == "TAG DATA") {
-				eraseMode |= FLASH_ERASE_UFM;
-				ufm_data = _jed->data_for_section(i);
-				ufm_start = getUFMStartPageFromJEDEC(_jed, i);
+	for (size_t section = 0; section < jed.nb_section(); ++section) {
+		const auto note = jed.noteForSection(section);
+		if (note == "END CONFIG DATA")
+			continue;
+		const auto offset = jed.offset_for_section(section);
+		auto rows = jed.data_for_section(section);
+		if (rows.empty() || offset % 128 ||
+			static_cast<size_t>(jed.len_for_section(section)) != rows.size() * 128 ||
+			std::any_of(rows.begin(), rows.end(), [](const std::string &row) {
+				return row.size() != 16;
+			}))
+			return false;
 
-				if (_verbose)
-					printInfo("UFM init detected in JEDEC file");
-
-				if(ufm_start > 2045) {
-					printError("UFM section detected in JEDEC file, but "
-						"calculated flash start address was out of bounds");
+		size_t page = offset / 128;
+		if (note == "TAG DATA") {
+			// Diamond's 7000 TAG offsets include one extra padding page.
+			const size_t first_tag = cfg_pages[density] + (density == 5);
+			if (page < first_tag)
+				return false;
+			page -= first_tag;
+		} else {
+			if (page < cfg_pages[density]) {
+				if (page != cfg.size())
 					return false;
-				}
-			} else if (note == "END CONFIG DATA") {
-				continue;
-			} else if (note == "EBR_INIT DATA") {
-				ebr_data = _jed->data_for_section(i);
-			} else {
-				cfg_data = _jed->data_for_section(i);
+				const size_t count = std::min(cfg_pages[density] - page, rows.size());
+				cfg.insert(cfg.end(), rows.begin(), rows.begin() + count);
+				if (count == rows.size())
+					continue;
+				rows.erase(rows.begin(), rows.begin() + count);
+				page += count;
 			}
+			page -= cfg_pages[density];
 		}
 
-		/* check if feature area must be updated */
-		featuresRow = _jed->featuresRow();
-		feabits = _jed->feabits();
-	} else {  // bit file: adapts
-		LatticeBitParser *_bit = reinterpret_cast<LatticeBitParser *>(_cbp);
-		cfg_data = _bit->getDataArray();
+		if (page >= ufm_pages[density] || rows.size() > ufm_pages[density] - page)
+			return false;
+		const auto next = ufm.lower_bound(page);
+		if (next != ufm.end() && page + rows.size() > next->first)
+			return false;
+		if (next != ufm.begin()) {
+			const auto prev = std::prev(next);
+			if (prev->first + prev->second.size() > page)
+				return false;
+		}
+		ufm.emplace_hint(next, page, std::move(rows));
+	}
+	return !cfg.empty();
+}
+
+bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
+{
+	const bool machxo2 = _fpga_family == MACHXO2_FAMILY;
+	bool update_features = true;
+	uint64_t featuresRow;
+	uint16_t feabits;
+	uint8_t eraseMode = FLASH_ERASE_CFG;
+	std::vector<std::string> cfg_data, ebr_data;
+	std::map<size_t, std::vector<std::string>> ufm_sections;
+
+	if (_file_extension == "jed") {
+		auto &jed = *static_cast<JedParser *>(_cbp);
+		if (machxo2) {
+			if (!machxo2_flash_data(jed, _jtag->get_target_device_id(), cfg_data, ufm_sections)) {
+				printError("Invalid MachXO2 JEDEC page layout for the detected device");
+				return false;
+			}
+			update_features = jed.hasFeatureBits();
+			if (!clearSRAM()) {
+				DisableISC();
+				_jtag->go_test_logic_reset();
+				return false;
+			}
+		} else {
+			for (size_t i = 0; i < jed.nb_section(); i++) {
+				const auto note = jed.noteForSection(i);
+				if (note == "TAG DATA") {
+					const auto ufm_start = getUFMStartPageFromJEDEC(&jed, i);
+					if (ufm_start > 2045) {
+						printError("UFM start page in JEDEC file is out of bounds");
+						return false;
+					}
+					ufm_sections.clear();
+					ufm_sections.emplace(ufm_start, jed.data_for_section(i));
+				} else if (note == "EBR_INIT DATA") {
+					ebr_data = jed.data_for_section(i);
+				} else if (note != "END CONFIG DATA") {
+					cfg_data = jed.data_for_section(i);
+				}
+			}
+		}
+		featuresRow = jed.featuresRow();
+		feabits = jed.feabits();
+	} else {
+		cfg_data = static_cast<LatticeBitParser *>(_cbp)->getDataArray();
 		featuresRow = 0;
 		feabits = 0x460;
 	}
 
-	eraseMode |= FLASH_ERASE_CFG;
-	if (featuresRow != readFeaturesRow() || feabits != readFeabits())
+	const auto fail = [this, machxo2]() {
+		if (machxo2) {
+			DisableISC();
+			_jtag->go_test_logic_reset();
+		}
+		return false;
+	};
+
+	wr_rd(BYPASS, NULL, 0, NULL, 0);
+	printInfo("Enable configuration: ", false);
+	if (!EnableISC(ISC_ENABLE_FLASH_MODE)) {
+		printError("FAIL");
+		displayReadReg(readStatusReg());
+		return fail();
+	}
+	printSuccess("DONE");
+
+	if (!ufm_sections.empty())
+		eraseMode |= FLASH_ERASE_UFM;
+	if (update_features && (featuresRow != readFeaturesRow() || feabits != readFeabits()))
 		eraseMode |= FLASH_ERASE_FEATURE;
 
 	/* ISC ERASE */
 	printInfo("Flash erase: ", false);
-	if (flashErase(eraseMode) == false) {
+	if (!flashErase(eraseMode)) {
 		printError("FAIL");
-		return false;
-	} else {
-		printSuccess("DONE");
+		return fail();
 	}
+	printSuccess("DONE");
 
 	/* LSC_INIT_ADDRESS */
-	wr_rd(0x46, NULL, 0, NULL, 0);
+	wr_rd(RESET_CFG_ADDR, NULL, 0, NULL, 0);
 	_jtag->set_state(Jtag::RUN_TEST_IDLE);
 	_jtag->toggleClk(1000);
 
-	/* flash CfgFlash */
-	if (false == flashProg(0, "data", cfg_data))
-		return false;
+	if (!flashProg(0, "data", cfg_data))
+		return fail();
+	if (!ebr_data.empty() && !flashProg(0, "EBR", ebr_data))
+		return fail();
+	if (_verify && !Verify(cfg_data))
+		return fail();
 
-	/* flash EBR Init */
-	if (ebr_data.size()) {
-		if (false == flashProg(0, "EBR", ebr_data))
-			return false;
-	}
-	/* verify write */
-	if (_verify) {
-		if (Verify(cfg_data) == false)
-			return false;
-	}
-
-	if ((eraseMode & FLASH_ERASE_UFM) != 0) {
-		/* LSC_WRITE_ADDRESS */
+	for (const auto &section : ufm_sections) {
+		const auto page = section.first;
+		const auto &data = section.second;
 		uint8_t tx[4] = {
-			static_cast<uint8_t>(ufm_start & 0xff),
-			static_cast<uint8_t>((ufm_start >> 8) & 0xff),
+			static_cast<uint8_t>(page),
+			static_cast<uint8_t>(page >> 8),
 			0,
 			0x40
 		};
@@ -741,11 +816,19 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 		wr_rd(LSC_WRITE_ADDRESS, tx, 4, NULL, 0);
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 		_jtag->toggleClk(1000);
+		if (!flashProg(0, "UFM", data))
+			return fail();
 
-		/* Same command to program CFG flash works for UFM. */
-		if (false == flashProg(0, "UFM", ufm_data))
-			return false;
+		if (machxo2 && _verify) {
+			wr_rd(LSC_WRITE_ADDRESS, tx, 4, NULL, 0);
+			_jtag->set_state(Jtag::RUN_TEST_IDLE);
+			_jtag->toggleClk(1000);
+			if (!verifyFlashPages(data, REG_UFM_FLASH))
+				return fail();
+		}
 	}
+	if (machxo2 && !checkStatus(0, REG_STATUS_BUSY | REG_STATUS_FAIL))
+		return fail();
 
 	/* missing usercode update */
 
@@ -759,7 +842,7 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 		printInfo("Program features Row: ", false);
 		if (writeFeaturesRow(featuresRow, true) == false) {
 			printError("FAIL");
-			return false;
+			return fail();
 		} else {
 			printSuccess("DONE");
 		}
@@ -767,7 +850,7 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 		printInfo("Program feabits: ", false);
 		if (writeFeabits(feabits, true) == false) {
 			printError("FAIL");
-			return false;
+			return fail();
 		} else {
 			printSuccess("DONE");
 		}
@@ -777,7 +860,7 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 	printInfo("Write program Done: ", false);
 	if (writeProgramDone() == false) {
 		printError("FAIL");
-		return false;
+		return fail();
 	} else {
 		printSuccess("DONE");
 	}
@@ -786,13 +869,14 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 	wr_rd(0xff, NULL, 0, NULL, 0);
 	/* disable configuration mode */
 	printInfo("Disable configuration: ", false);
-	if (!DisableISC()) {
-		printError("FAIL");
-		return false;
-	} else {
+	const bool disabled = DisableISC();
+	if (machxo2)
+		_jtag->go_test_logic_reset();
+	if (disabled)
 		printSuccess("DONE");
-	}
-	return true;
+	else
+		printError("FAIL");
+	return disabled;
 }
 
 bool Lattice::prepare_flash_access()
@@ -1025,8 +1109,9 @@ bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 		if (_verbose)
 			_jed.displayHeader();
 
-		/* clear current SRAM content */
-		clearSRAM();
+		/* MachXO2 validates the page layout before clearing SRAM. */
+		if (_fpga_family != MACHXO2_FAMILY)
+			clearSRAM();
 
 		if (_fpga_family == MACHXO3D_FAMILY)
 			retval = program_intFlash_MachXO3D(_jed);
@@ -1605,7 +1690,6 @@ bool Lattice::flashProg(uint32_t start_addr, const std::string &name, std::vecto
 
 bool Lattice::Verify(std::vector<std::string> data, bool unlock, uint32_t flash_area)
 {
-	uint8_t tx_buf[16], rx_buf[16];
 	if (unlock)
 		EnableISC(0x08);
 
@@ -1622,15 +1706,24 @@ bool Lattice::Verify(std::vector<std::string> data, bool unlock, uint32_t flash_
 	_jtag->set_state(Jtag::RUN_TEST_IDLE);
 	_jtag->toggleClk(1000);
 
-	tx_buf[0] = REG_CFG_FLASH;
-	_jtag->shiftIR(tx_buf, NULL, 8, Jtag::PAUSE_IR);
+	const bool verified = verifyFlashPages(data, REG_CFG_FLASH);
+	if (unlock)
+		DisableISC();
+	return verified;
+}
 
-	memset(tx_buf, 0, 16);
+bool Lattice::verifyFlashPages(const std::vector<std::string> &data, uint8_t command)
+{
+	uint8_t tx_buf[16] = {}, rx_buf[16];
+	_jtag->shiftIR(&command, NULL, 8, Jtag::PAUSE_IR);
+
+	const auto idle = _fpga_family == MACHXO2_FAMILY ?
+		std::max(2U, (_jtag->getClkFreq() + 999999U) / 1000000U) : 2U;
 	bool failure = false;
 	ProgressBar progress("Verifying", data.size(), 50, _quiet);
 	for (size_t line = 0;  line< data.size(); line++) {
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
-		_jtag->toggleClk(2);
+		_jtag->toggleClk(idle);
 		_jtag->shiftDR(tx_buf, rx_buf, 16*8, Jtag::PAUSE_DR);
 		for (size_t i = 0; i < data[line].size(); i++) {
 			if (rx_buf[i] != (unsigned char)data[line][i]) {
@@ -1645,9 +1738,6 @@ bool Lattice::Verify(std::vector<std::string> data, bool unlock, uint32_t flash_
 		}
 		progress.display(line);
 	}
-	if (unlock)
-		DisableISC();
-
 	if (failure)
 		progress.fail();
 	else
