@@ -10,6 +10,7 @@ namespace {
 // Pango UG030004 v1.7, table 8-1 and sections 8.6, 11 and 12.
 constexpr uint32_t pgc1kg_id = 0x00499899;
 constexpr uint32_t pgc2kg_id = 0x00419899;
+constexpr uint32_t pgc4kd_id = 0x0042a899;
 constexpr uint32_t id_mask = 0x0fffffff;
 constexpr uint16_t idcode = 0x283, jrst = 0x28a, cfgi = 0x28b, cfgo = 0x28c, jwakeup = 0x28d;
 constexpr uint16_t rdsr = 0x159, wadr = 0x15a, erase_page_op = 0x15e;
@@ -34,10 +35,14 @@ uint32_t big_word(const uint8_t *data)
 PangoCompa::PangoCompa(Jtag *jtag, const std::string &filename, const std::string &type,
 		       prog_type_t mode, bool verify, int8_t verbose):
 	Device(jtag, filename, type, verify, verbose), device_id(jtag->get_target_device_id()),
-	device_name(device_id == pgc1kg_id ? "PGC1KG" : "PGC2KG"), programming_mode(mode)
+	device_name(device_id == pgc1kg_id ? "PGC1KG" : device_id == pgc2kg_id ? "PGC2KG" : "PGC4KD"),
+	pages_per_heap(device_id == pgc4kd_id ? 320 : 332),
+	capacity(pages_per_heap * page_size * (device_id == pgc4kd_id ? 4 : 1)),
+	programming_mode(mode)
 {
-	if (_jtag->get_chain_len() != 1 || (device_id != pgc1kg_id && device_id != pgc2kg_id))
-		throw std::runtime_error("Compa programming requires a single-device PGC1KG or PGC2KG chain");
+	if (_jtag->get_chain_len() != 1 ||
+	    (device_id != pgc1kg_id && device_id != pgc2kg_id && device_id != pgc4kd_id))
+		throw std::runtime_error("Compa programming requires a single PGC1KG, PGC2KG or PGC4KD");
 }
 
 PangoCompa::~PangoCompa()
@@ -120,9 +125,11 @@ void PangoCompa::prepare_flash()
 
 void PangoCompa::address_page(unsigned page)
 {
-	// For PGC2KG, the 24-bit WADR uses Ba=11, Ra=page, Ca=0.
-	const uint32_t bank = device_id == pgc2kg_id ? 0x60000U : 0;
-	const uint32_t address = bank | (page << 8);
+	// UG030004 table 8-4: WADR holds Ba[18:17], Ra[16:8], Ca[5:0].
+	// PGC2KG requires Ba=3. PGC1KG reserves it and has one heap.
+	const unsigned heap = device_id == pgc2kg_id ? 3 : page / pages_per_heap;
+	const unsigned row = page % pages_per_heap;
+	const uint32_t address = (heap << 17) | (row << 8);
 	const uint8_t data[] = {0, uint8_t(address >> 8), uint8_t(address >> 16)};
 	instruction(wadr);
 	_jtag->shiftDR(data, nullptr, 24);

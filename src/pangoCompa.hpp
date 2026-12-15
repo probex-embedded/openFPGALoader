@@ -22,7 +22,6 @@ public:
 
 private:
 	static constexpr unsigned page_size = 256;
-	static constexpr unsigned capacity = 332 * page_size;
 	using Page = std::array<uint8_t, page_size>;
 
 	uint16_t instruction(uint16_t opcode, bool capture = false);
@@ -39,6 +38,8 @@ private:
 
 	const uint32_t device_id;
 	const char *const device_name;
+	const unsigned pages_per_heap;
+	const unsigned capacity;
 	prog_type_t programming_mode;
 };
 
