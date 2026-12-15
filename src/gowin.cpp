@@ -445,9 +445,7 @@ void Gowin::checkCRC()
 	} catch (std::exception &e) {}
 	char mess[256];
 	snprintf(mess, 256, "Read: 0x%08x checksum: 0x%04x\n", ucode, checksum);
-	printError("CRC check : FAIL");
-	printError(mess);
-	return;
+	throw std::runtime_error(std::string("CRC check failed. ") + mess);
 success:
 	printSuccess("CRC check: Success");
 	return;
