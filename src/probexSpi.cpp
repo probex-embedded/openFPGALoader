@@ -46,7 +46,7 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	const unsigned min_hz = probexLoad32(&caps[6]);
 	const unsigned max_hz = probexLoad32(&caps[10]);
 	const bool ice40 = use == Use::Ice40;
-	const uint8_t mode = ice40 || use == Use::EfinixT8 || use == Use::EfinixT120 ||
+	const uint8_t mode = ice40 || use == Use::EfinixTrion25 || use == Use::EfinixT120 ||
 		use == Use::EfinixTi60 ? 3 : 0;
 	if (use != Use::Nor && !(caps[4] & 0x08))
 		throw std::runtime_error("ProbeX: SPI configuration GPIO is unavailable");
@@ -61,8 +61,8 @@ ProbeXSpi::ProbeXSpi(uint32_t hz, int8_t verbose, const cable_t &cable, const st
 	hz = std::min(hz ? hz : 1000000U, max_hz);
 	if (ice40 && (hz < 1000000U || hz > 25000000U))
 		throw std::runtime_error("ProbeX: iCE40 configuration requires 1 to 25 MHz");
-	if (use == Use::EfinixT8 && hz > 25000000U)
-		throw std::runtime_error("ProbeX: Trion T8 SPI Passive x1 supports up to 25 MHz");
+	if (use == Use::EfinixTrion25 && hz > 25000000U)
+		throw std::runtime_error("ProbeX: Trion SPI Passive x1 supports up to 25 MHz");
 	if (use == Use::EfinixT120 && hz > 12500000U)
 		throw std::runtime_error("ProbeX: Trion T120 SPI Passive x1 supports up to 12.5 MHz");
 	if (use == Use::Slg47910 && hz > 16000000U)

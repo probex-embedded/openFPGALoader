@@ -66,8 +66,10 @@ class Efinix: public Device, FlashInterface {
 #endif
 		bool programJTAG(const uint8_t *data, const int length);
 		bool programCheckedJTAG(const uint8_t *data, int length, uint32_t idcode,
-			const char *device);
+			const char *device, unsigned flush_clocks);
+		bool isTrionT20() const { return _device_package == "t20f256"; }
 		bool isTrionT120() const;
+		bool isCheckedTrion() const { return isTrionT20() || isTrionT120(); }
 		bool post_flash_access() override;
 		bool prepare_flash_access() override;
 		FtdiSpi *_spi;

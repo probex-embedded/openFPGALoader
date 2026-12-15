@@ -265,6 +265,10 @@ int main(int argc, char **argv)
 			printError("Trion T120 JTAG supports up to 25 MHz");
 			return EXIT_FAILURE;
 		}
+		if (args.board == "trion_t20_bga256_jtag" && args.freq > 25000000U) {
+			printError("Trion T20 F256 JTAG supports up to 25 MHz");
+			return EXIT_FAILURE;
+		}
 		args.spi_flash_type = board->spi_bpi == SPI_FLASH;
 	}
 
@@ -908,6 +912,8 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			efinix_part = "t8f81";
 		else if (args.board == "titanium_ti60_f225")
 			efinix_part = "ti60f225";
+		else if (args.board == "trion_t20_bga256")
+			efinix_part = "t20f256";
 		else if (args.board == "trion_t120_bga324")
 			efinix_part = "t120f324";
 		else if (args.board == "trion_t120_bga576")
@@ -948,8 +954,8 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			}
 			if (efinix_passive) {
 				auto use = ProbeXSpi::Use::EfinixT120;
-				if (args.board == "xyloni_spi")
-					use = ProbeXSpi::Use::EfinixT8;
+				if (args.board == "xyloni_spi" || args.board == "trion_t20_bga256")
+					use = ProbeXSpi::Use::EfinixTrion25;
 				else if (args.board == "titanium_ti60_f225")
 					use = ProbeXSpi::Use::EfinixTi60;
 				{
