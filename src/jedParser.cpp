@@ -30,12 +30,12 @@
  */
 
 
-JedParser::JedParser(const std::string &filename, bool verbose):
+JedParser::JedParser(const std::string &filename, bool verbose, bool allow_sparse):
 	ConfigBitstreamParser(filename, ConfigBitstreamParser::BIN_MODE, verbose),
-	_fuse_count(0), _pin_count(0), _max_vect_test(0),
+	_fuse_count(0), _allow_sparse(allow_sparse), _pin_count(0), _max_vect_test(0),
 	_featuresRow(0), _feabits(0), _has_feabits(false), _checksum(0),
 	_compute_checksum(0),
-	_userCode(0), _security_settings(0), _default_fuse_state(0),
+	_userCode(0), _has_user_code(false), _security_settings(0), _default_fuse_state(0),
 	_default_test_condition(0), _arch_code(0), _pinout_code(0)
 {
 }
@@ -331,14 +331,36 @@ int JedParser::parse()
 			_data_list[_data_list.size()-1].associatedPrevNote = previousNote;
 			break;
 		case 'U':  // userCode
+			_has_user_code = true;
 			switch (lines[0][1]) {
 				case 'H': /* hex */
+					if (_allow_sparse && (lines[0].size() != 10 ||
+							lines[0].find_first_not_of("0123456789abcdefABCDEF", 2) != std::string::npos)) {
+						printError("Error: invalid JEDEC hexadecimal USERCODE");
+						return EXIT_FAILURE;
+					}
 					sscanf(lines[0].c_str() + 2, "%x", &_userCode);
 					break;
 				case 'A': /* ASCII */
-					sscanf(lines[0].c_str() + 2, "%d", &_userCode);
+					if (_allow_sparse) {
+						const auto begin = lines[0].find_first_not_of(' ', 2);
+						if (begin == std::string::npos || lines[0].size() - begin > 4) {
+							printError("Error: invalid JEDEC ASCII USERCODE");
+							return EXIT_FAILURE;
+						}
+						_userCode = 0;
+						for (size_t i = begin; i < lines[0].size(); ++i)
+							_userCode = (_userCode << 8) | static_cast<uint8_t>(lines[0][i]);
+					} else {
+						sscanf(lines[0].c_str() + 2, "%d", &_userCode);
+					}
 					break;
 				default: /* binary */
+					if (_allow_sparse && (lines[0].size() != 33 ||
+							lines[0].find_first_not_of("01", 1) != std::string::npos)) {
+						printError("Error: invalid JEDEC binary USERCODE");
+						return EXIT_FAILURE;
+					}
 					for (size_t ii = 1; ii < lines[0].size(); ii++)
 						_userCode = ((_userCode << 1) | (lines[0][ii] - '0'));
 			}
@@ -360,6 +382,10 @@ int JedParser::parse()
 
 	std::string fuses;
 	std::copy(fuselist.begin(), fuselist.end(), std::back_inserter(fuses));
+	if (_allow_sparse && fuses.find_first_not_of("01") != std::string::npos) {
+		printError("Error: invalid JEDEC fuse data");
+		return EXIT_FAILURE;
+	}
 
 	if (fuses.size() % 8) {
 		int diff = (((fuses.size() / 8) + 1) * 8) - fuses.size();
@@ -378,10 +404,12 @@ int JedParser::parse()
 		return EXIT_FAILURE;
 	}
 
-	if (_verbose)
+	if (_verbose && !_data_list.empty())
 		printf("array size %zd\n", _data_list[0].data.size());
 
-	if (_fuse_count != size) {
+	/* MachXO3D bank files can omit zero-filled pages. The device driver
+	 * validates the absolute addresses, sector limits and section overlap. */
+	if (_fuse_count != size && !(_allow_sparse && _default_fuse_state == 0 && _fuse_count > size)) {
 		printError("Not all fuses are programmed");
 		return EXIT_FAILURE;
 	}

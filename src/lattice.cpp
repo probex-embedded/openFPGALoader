@@ -85,10 +85,6 @@
  * It appears that this function is required when setting address to UFM sectors
  * The LSC_INIT_ADDRESS doesn't work when the sector is set to UFMx ... */
 #define LSC_INIT_ADDR_UFM				0x47
-#  define FLASH_UFM_ADDR_UFM0			(1<<10)
-#  define FLASH_UFM_ADDR_UFM1			(1<<11)
-#  define FLASH_UFM_ADDR_UFM2			(1<<12)
-#  define FLASH_UFM_ADDR_UFM3			(1<<13)
 #define PROG_CFG_FLASH					0x70		/* LSC_PROG_INCR_NV */
 #define READ_BUSY_FLAG					0xF0		/* LSC_CHECK_BUSY */
 #  define CHECK_BUSY_FLAG_BUSY          (1 << 7)
@@ -299,7 +295,8 @@ bool Lattice::checkStatus(uint64_t val, uint64_t mask)
 
 bool Lattice::preload()
 {
-	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO3LF_FAMILY) {
+	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO3LF_FAMILY
+			|| _fpga_family == MACHXO3D_FAMILY) {
 		// Shift all ones through the complete boundary register. Its size
 		// depends on the device, but only the final register contents matter.
 		uint8_t ones[512];
@@ -340,6 +337,7 @@ bool Lattice::program_mem()
 	uint32_t bit_idcode = std::stoul(_bit.getHeaderVal("idcode").c_str(), NULL, 16);
 	const bool nexus = _fpga_family == NEXUS_FAMILY;
 	const bool xo_flash = _fpga_family == MACHXO2_FAMILY || _fpga_family == MACHXO3LF_FAMILY;
+	const bool xo3d = _fpga_family == MACHXO3D_FAMILY;
 	const bool encrypted = nexus && _bit.encrypted();
 	uint32_t idcode = encrypted ? _jtag->get_target_device_id() : idCode();
 	if (idcode != bit_idcode) {
@@ -510,9 +508,9 @@ bool Lattice::program_mem()
 		_jtag->toggleClk(2);
 	}
 
-	// Fill both queued Raw JTAG USB transfers on MachXO2, MachXO3LF and Nexus.
+	// Fill both queued Raw JTAG USB transfers on MachXO2, MachXO3LF, MachXO3D and Nexus.
 	uint8_t tmp[8192];
-	int size = (xo_flash || nexus) ? sizeof(tmp) : 1024;
+	int size = (xo_flash || xo3d || nexus) ? sizeof(tmp) : 1024;
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 
 	ProgressBar progress("Loading", length, 50, _quiet);
@@ -561,8 +559,11 @@ bool Lattice::program_mem()
 
 		uint64_t status_mask;
 		uint64_t status_val = 0;
-		if (_fpga_family == MACHXO3D_FAMILY)
-			status_mask = REG_STATUS_MACHXO3D_CNF_CHK_MASK;
+		if (xo3d) {
+			status_val = REG_STATUS_DONE;
+			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
+				| REG_STATUS_MACHXO3D_CNF_CHK_MASK;
+		}
 		else if (xo_flash) {
 			status_val = REG_STATUS_DONE;
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
@@ -585,7 +586,7 @@ bool Lattice::program_mem()
 		} else {
 			progress.fail();
 			displayReadReg(readStatusReg());
-			if (xo_flash || nexus) {
+			if (xo_flash || xo3d || nexus) {
 				DisableISC();
 				_jtag->go_test_logic_reset();
 			}
@@ -971,7 +972,7 @@ bool Lattice::clearSRAM()
 		wr_rd(REFRESH, NULL, 0, NULL, 0);
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 		_jtag->toggleClk(2);
-	} else if (_fpga_family == MACHXO3LF_FAMILY) {
+	} else if (_fpga_family == MACHXO3LF_FAMILY || _fpga_family == MACHXO3D_FAMILY) {
 		preload();
 		wr_rd(BYPASS, NULL, 0, NULL, 0);
 	} else {
@@ -1082,7 +1083,7 @@ bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 	if (_file_extension == "jed") {
 		bool err;
 
-		JedParser _jed(_filename, _verbose);
+		JedParser _jed(_filename, _verbose, _fpga_family == MACHXO3D_FAMILY);
 		printInfo("Open file ", false);
 		printSuccess("DONE");
 
@@ -1097,15 +1098,24 @@ bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 		if (_verbose)
 			_jed.displayHeader();
 
+		if (_fpga_family == MACHXO3D_FAMILY) {
+			if (!program_intFlash_MachXO3D(_jed))
+				return false;
+			/* UFM-only writes leave the current boot selection alone. */
+			if (_skip_reset || (_flash_sector != LATTICE_FLASH_CFG0 &&
+					_flash_sector != LATTICE_FLASH_CFG1))
+				return true;
+			const bool loaded = loadConfiguration();
+			if (!loaded)
+				printError("MachXO3D REFRESH failed");
+			_jtag->go_test_logic_reset();
+			return loaded;
+		}
+
 		/* MachXO2 and MachXO3LF validate the layout before clearing SRAM. */
 		if (_fpga_family != MACHXO2_FAMILY && _fpga_family != MACHXO3LF_FAMILY)
 			clearSRAM();
-
-		if (_fpga_family == MACHXO3D_FAMILY)
-			retval = program_intFlash_MachXO3D(_jed);
-		else
-			retval = program_intFlash(
-					reinterpret_cast<ConfigBitstreamParser*>(&_jed));
+		retval = program_intFlash(reinterpret_cast<ConfigBitstreamParser *>(&_jed));
 		/* MachXO2 enters user mode after ISC_DISABLE. MachXO3LF offline
 		 * programming requires a REFRESH after successful programming. */
 		if (_fpga_family == MACHXO2_FAMILY)
@@ -1246,7 +1256,7 @@ int Lattice::userCode()
 	uint8_t usercode[4];
 	wr_rd((_fpga_family == ECP3_FAMILY) ? ECP3_READ_USERCODE : 0xC0,
 		NULL, 0, usercode, 4);
-	return usercode[3] << 24 |
+	return static_cast<uint32_t>(usercode[3]) << 24 |
 					usercode[2] << 16 |
 					usercode[1] << 8  |
 					usercode[0];
@@ -1688,20 +1698,12 @@ bool Lattice::flashProg(uint32_t start_addr, const std::string &name, std::vecto
 	return true;
 }
 
-bool Lattice::Verify(std::vector<std::string> data, bool unlock, uint32_t flash_area)
+bool Lattice::Verify(std::vector<std::string> data, bool unlock)
 {
 	if (unlock)
 		EnableISC(0x08);
 
-	if (_fpga_family == MACHXO3D_FAMILY) {
-		uint8_t tx[2] = { (
-			uint8_t)((flash_area >> 8) & 0xff),
-			(uint8_t)((flash_area >> 16) & 0xff)
-		};
-		wr_rd(RESET_CFG_ADDR, tx, 2, NULL, 0);
-	} else {
-		wr_rd(RESET_CFG_ADDR, NULL, 0, NULL, 0);
-	}
+	wr_rd(RESET_CFG_ADDR, NULL, 0, NULL, 0);
 
 	_jtag->set_state(Jtag::RUN_TEST_IDLE);
 	_jtag->toggleClk(1000);
@@ -1717,7 +1719,8 @@ bool Lattice::verifyFlashPages(const std::vector<std::string> &data, uint8_t com
 	uint8_t tx_buf[16] = {}, rx_buf[16];
 	_jtag->shiftIR(&command, NULL, 8, Jtag::PAUSE_IR);
 
-	const auto idle = (_fpga_family == MACHXO2_FAMILY || _fpga_family == MACHXO3LF_FAMILY) ?
+	const auto idle = (_fpga_family == MACHXO2_FAMILY || _fpga_family == MACHXO3LF_FAMILY ||
+			_fpga_family == MACHXO3D_FAMILY) ?
 		std::max(2U, (_jtag->getClkFreq() + 999999U) / 1000000U) : 2U;
 	bool failure = false;
 	ProgressBar progress("Verifying", data.size(), 50, _quiet);
@@ -1817,8 +1820,11 @@ bool Lattice::loadConfiguration()
 	_jtag->toggleClk(1000);
 	if (!pollBusyFlag())
 		return false;
-	const auto mask = _fpga_family == MACHXO3LF_FAMILY ?
-		REG_STATUS_DONE | REG_STATUS_FAIL | REG_STATUS_CNF_CHK_MASK : REG_STATUS_DONE;
+	uint64_t mask = REG_STATUS_DONE;
+	if (_fpga_family == MACHXO3LF_FAMILY)
+		mask |= REG_STATUS_FAIL | REG_STATUS_CNF_CHK_MASK;
+	else if (_fpga_family == MACHXO3D_FAMILY)
+		mask |= REG_STATUS_FAIL | REG_STATUS_MACHXO3D_CNF_CHK_MASK;
 	if (!checkStatus(REG_STATUS_DONE, mask))
 		return false;
 	return true;
@@ -2289,241 +2295,183 @@ bool Lattice::program_fea_MachXO3D()
 	return true;
 }
 
-bool Lattice::program_intFlash_MachXO3D(JedParser& _jed)
+bool Lattice::program_intFlash_MachXO3D(JedParser &jed)
 {
-	uint32_t erase_op = 0, prog_op = 0;
-	std::vector<std::string> data;
-	int offset, fuse_count;
-
-	/* bypass */
-	wr_rd(ISC_NOOP, NULL, 0, NULL, 0);
-	/* ISC Enable 0xC6 with operand of 0x08 (Enable Offline mode) */
-	printInfo("Enable configuration: ", false);
-	if (!EnableISC(0x08)) {
-		printError("FAIL");
-		displayReadReg(readStatusReg());
+	struct Sector {
+		unsigned address_id;
+		uint32_t mask;
+		size_t pages;
+	};
+	struct Section {
+		unsigned sector;
+		size_t page;
+		std::vector<std::string> data;
+	};
+	const bool small = _jtag->get_target_device_id() == 0x012e2043;
+	const size_t cfg_pages = small ? 5758 : 12541;
+	const size_t ufm_pages = small ? 767 : 3582;
+	/* Diamond's 9400 files include one extra CFG row before UFM. */
+	const size_t ufm_base = small ? cfg_pages : cfg_pages + 1;
+	const Sector sectors[] = {
+		{FLASH_SET_ADDR_CFG0, FLASH_SEC_CFG0, cfg_pages},
+		{FLASH_SET_ADDR_CFG1, FLASH_SEC_CFG1, cfg_pages},
+		{FLASH_SET_ADDR_UFM0, FLASH_SEC_UFM0, ufm_pages},
+		{FLASH_SET_ADDR_UFM1, FLASH_SEC_UFM1, ufm_pages},
+		{FLASH_SET_ADDR_UFM2, FLASH_SEC_UFM2, 1150},
+		{FLASH_SET_ADDR_UFM3, FLASH_SEC_UFM3, 191}
+	};
+	const auto invalid = []() {
+		printError("Invalid MachXO3D JEDEC page layout for the selected sector");
 		return false;
-	} else {
-		printSuccess("DONE");
+	};
+	if (_flash_sector < LATTICE_FLASH_CFG0 || _flash_sector > LATTICE_FLASH_UFM3 ||
+			jed.get_fuse_count() <= 0)
+		return invalid();
+
+	const unsigned selected = _flash_sector - LATTICE_FLASH_CFG0;
+	const bool is_cfg = selected < 2;
+	const unsigned user_sector = is_cfg ? selected + 2 : selected;
+	std::vector<Section> sections;
+	size_t bank_base = 0;
+	bool have_cfg = false;
+	uint32_t erase_mask = 0;
+
+	for (size_t i = 0; i < jed.nb_section(); ++i) {
+		const auto note = jed.noteForSection(i);
+		const auto offset = jed.offset_for_section(i);
+		auto data = jed.data_for_section(i);
+		if (note == "SED_CRC" && jed.len_for_section(i) == 32)
+			continue;
+
+		if (offset % 128 || data.empty() ||
+				static_cast<size_t>(jed.len_for_section(i)) != data.size() * 128 ||
+				std::any_of(data.begin(), data.end(), [](const std::string &row) {
+					return row.size() != 16;
+				}))
+			return invalid();
+
+		const bool user_data = note.compare(0, 16, "USER MEMORY DATA") == 0;
+		const bool padding = note == "END CONFIG DATA";
+		const bool ebr = note == "EBR_INIT DATA";
+		const size_t raw_page = offset / 128;
+		if (is_cfg && !have_cfg) {
+			if (user_data || padding || ebr)
+				return invalid();
+			/* CFG1 can use a local image or a Diamond image whose addresses
+			 * start at the second bank's fuse-count boundary. */
+			if (raw_page != 0 && (selected != 1 || raw_page != static_cast<size_t>(jed.get_fuse_count()) / 128
+					|| raw_page < ufm_base))
+				return invalid();
+			bank_base = raw_page;
+			have_cfg = true;
+		}
+		if (raw_page < bank_base)
+			return invalid();
+		size_t page = raw_page - bank_base;
+		unsigned dest = selected;
+		if (user_data || (ebr && page >= ufm_base)) {
+			dest = user_sector;
+			if (user_data) {
+				const auto source = note.substr(16);
+				if (!source.empty() && source != " UFM0" &&
+						source != " UFM" + std::to_string(dest - 2))
+					return invalid();
+			}
+			if (page >= ufm_base)
+				page -= ufm_base;
+			else if (is_cfg)
+				return invalid();
+		} else if (!is_cfg) {
+			return invalid();
+		}
+
+		const size_t limit = sectors[dest].pages;
+		if (padding && dest < 2 && ufm_base == limit + 1 &&
+				page <= limit && data.size() == limit - page + 1 &&
+				std::all_of(data.back().begin(), data.back().end(), [](char byte) {
+					return byte == 0;
+				}))
+			data.pop_back();
+		if (data.empty())
+			continue;
+		if (page >= limit || data.size() > limit - page)
+			return invalid();
+
+		sections.push_back({dest, page, std::move(data)});
+		erase_mask |= sectors[dest].mask;
 	}
 
-	/* this is the size of an CFGx+UFMx area in bits (hence the / 128) */
-	fuse_count = _jed.get_fuse_count() / 128;
+	if (sections.empty() || (is_cfg && !have_cfg))
+		return invalid();
+	std::sort(sections.begin(), sections.end(), [](const Section &a, const Section &b) {
+		if (a.sector != b.sector)
+			return a.sector < b.sector;
+		return a.page < b.page;
+	});
+	for (size_t i = 1; i < sections.size(); ++i) {
+		const auto &prev = sections[i - 1];
+		const auto &next = sections[i];
+		if (prev.sector == next.sector && prev.page + prev.data.size() > next.page)
+			return invalid();
+	}
 
-	for (size_t i = 0; i < _jed.nb_section(); i++) {
-		std::string area_name;
+	const auto fail = [this]() {
+		DisableISC();
+		_jtag->go_test_logic_reset();
+		return false;
+	};
+	if (is_cfg && !clearSRAM())
+		return fail();
+	if (!EnableISC(ISC_ENABLE_FLASH_MODE) || !flashErase(erase_mask))
+		return fail();
 
-		data = _jed.data_for_section(i);
-		if (data.size() < 1) {
-			/* if no data, nothing to do */
-			continue;
-		}
-		std::string note = _jed.noteForSection(i);
-		offset = _jed.offset_for_section(i) / 128;
-
-		erase_op = 0;
-		prog_op = 0;
-
-		/* if the offset > total fuse count, then this file must be configured
-		 * for the 2nd config sector (CFG1), so adjust offset */
-		while (offset >= fuse_count) {
-			offset -= fuse_count;
-		}
-		/* If the offset is greater than the size of the config area then we're
-		 * programming the UFM area (UFM 0/1) */
-		if (offset >= 12542) {
-			offset -= 12542;
-		}
-
-		if (note == "END CONFIG DATA") {
-			printf("Processing PADDING data (offset: %d (0x%x))\n", offset, offset);
-			/* PADDING - this should be padding to CFGx area that we're currently
-			 * programming therefore the flash area will already have been erased...
-			 * NOTE: We have to write this data if we're using bitstream authentication
-			 * - even if it's all zeros.
-			 */
-			erase_op = 0;
-			/* We need to use the 'LSC_WRITE_ADDRESS' command to set not only the
-			 * flash sector but also the page number. */
-			if (_flash_sector == LATTICE_FLASH_CFG0) {
-				prog_op = (FLASH_SET_ADDR_CFG0 << 14) | (offset);
-				area_name = "Padding (CFG0)";
-			} else if (_flash_sector == LATTICE_FLASH_CFG1) {
-				prog_op = (FLASH_SET_ADDR_CFG1 << 14) | (offset);
-				area_name = "Padding (CFG1)";
-			}
-
-			/* offset should not be zero */
-			if (offset == 0) {
-				printf("Warning: offset (%d) is for programming PADDING\n", offset);
-			}
-		} else if (note == "EBR_INIT DATA") {
-			printf("Processing EBR_INIT data (offset: %d (0x%x))\n", offset, offset);
-			/* EBR - Embedded Block RAM initialisation data */
-			if (offset == 0) {
-				if (_flash_sector == LATTICE_FLASH_CFG0) {
-					erase_op = FLASH_SEC_UFM0;
-					prog_op = FLASH_UFM_ADDR_UFM0;
-					area_name = "EBR (UFM0)";
-				} else if (_flash_sector == LATTICE_FLASH_CFG1) {
-					erase_op = FLASH_SEC_UFM1;
-					prog_op = FLASH_UFM_ADDR_UFM1;
-					area_name = "EBR (UFM1)";
-				}
-			} else {
-				/* NOT SUPPORTING NON-ZERO OFFSET WRITES...*/
-				continue;
-			}
-		} else if (note.compare(0, 16, "USER MEMORY DATA") == 0) {
-			printf("Processing UFM data (offset: %d (0x%x))\n", offset, offset);
-			if ((_flash_sector == LATTICE_FLASH_CFG0)||
-						(_flash_sector == LATTICE_FLASH_UFM0)) {
-				if (offset == 0) {
-					erase_op = FLASH_SEC_UFM0;
-					prog_op = FLASH_UFM_ADDR_UFM0;
-				} else {
-					erase_op = 0;
-					/* We need to use the 'LSC_WRITE_ADDRESS' command to set the
-					 * flash sector and the page number. */
-					prog_op = (FLASH_SET_ADDR_UFM0 << 14) | (offset);
-				}
-				area_name = "UFM0";
-			} else if ((_flash_sector == LATTICE_FLASH_CFG1)||
-							(_flash_sector == LATTICE_FLASH_UFM1)) {
-				if (offset == 0) {
-					erase_op = FLASH_SEC_UFM1;
-					prog_op = FLASH_UFM_ADDR_UFM1;
-				} else {
-					erase_op = 0;
-					/* We need to use the 'LSC_WRITE_ADDRESS' command to set the
-					 * flash sector and the page number. */
-					prog_op = (FLASH_SET_ADDR_UFM1 << 14) | (offset);
-				}
-				area_name = "UFM1";
-			} else if (_flash_sector == LATTICE_FLASH_UFM2) {
-				if (offset == 0) {
-					erase_op = FLASH_SEC_UFM2;
-					prog_op = FLASH_UFM_ADDR_UFM2;
-				} else {
-					erase_op = 0;
-					/* We need to use the 'LSC_WRITE_ADDRESS' command to set the
-					 * flash sector and the page number. */
-					prog_op = (FLASH_SET_ADDR_UFM2 << 14) | (offset);
-				}
-				area_name = "UFM2";
-			} else if (_flash_sector == LATTICE_FLASH_UFM3) {
-				if (offset == 0) {
-					erase_op = FLASH_SEC_UFM3;
-					prog_op = FLASH_UFM_ADDR_UFM3;
-				} else {
-					erase_op = 0;
-					/* We need to use the 'LSC_WRITE_ADDRESS' command to set the
-					 * flash sector and the page number. */
-					prog_op = (FLASH_SET_ADDR_UFM3 << 14) | (offset);
-				}
-				area_name = "UFM3";
-			}
+	const auto set_address = [this](const Sector &sector, size_t page) {
+		if (page == 0) {
+			uint8_t tx[] = {uint8_t(sector.mask >> 8), uint8_t(sector.mask >> 16)};
+			wr_rd(RESET_CFG_ADDR, tx, sizeof(tx), NULL, 0);
 		} else {
-			printf("Processing CFG data (offset: %d (0x%x))\n", offset, offset);
-			if (_flash_sector == LATTICE_FLASH_CFG0) {
-				erase_op = FLASH_SEC_CFG0;
-				prog_op = FLASH_SEC_CFG0;
-				area_name = "Data (CFG0)";
-			} else if (_flash_sector == LATTICE_FLASH_CFG1) {
-				erase_op = FLASH_SEC_CFG1;
-				prog_op = FLASH_SEC_CFG1;
-				area_name = "Data (CFG1)";
-			}
-
-			/* offset should be zero */
-			if (offset != 0) {
-				printf("Warning: offset (%d) is not 0 for programming CFG\n", offset);
-			}
-		}
-
-		if (erase_op > 0) {
-			/* ISC ERASE */
-			printInfo("Flash erase: ", false);
-			if (flashErase(erase_op) == false) {
-				printError("FAIL");
-				return false;
-			}
-			printSuccess("DONE");
-		}
-
-		if (offset == 0) {
-			/* LSC_INIT_ADDRESS */
-			uint8_t tx[2] = {
-				(uint8_t)((prog_op >> 8) & 0xff),
-				(uint8_t)((prog_op >> 16) & 0xff)
-			};
-			printf("address (I): 0x%x 0x%x\n", tx[0], tx[1]);
-			wr_rd(RESET_CFG_ADDR, tx, 2, NULL, 0);
-		} else {
-			/* LSC_WRITE_ADDRESS */
-			uint8_t tx[3] = {
-				(uint8_t)(prog_op & 0xff),
-				(uint8_t)((prog_op >> 8) & 0xff),
-				(uint8_t)((prog_op >> 16) & 0x03)
-			};
-			printf("address (W): 0x%x 0x%x 0x%x\n", tx[0], tx[1], tx[2]);
-			wr_rd(LSC_WRITE_ADDRESS, tx, 3, NULL, 0);
+			const unsigned addr = (sector.address_id << 14) | page;
+			uint8_t tx[] = {uint8_t(addr), uint8_t(addr >> 8), uint8_t(addr >> 16)};
+			wr_rd(LSC_WRITE_ADDRESS, tx, sizeof(tx), NULL, 0);
 		}
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
 		_jtag->toggleClk(1000);
+	};
 
-		/* flash CfgFlash */
-		if (false == flashProg(0, area_name, data))
-			return false;
-
-		/* verify write */
+	for (const auto &section : sections) {
+		const auto &sector = sectors[section.sector];
+		const bool cfg = section.sector < 2;
+		set_address(sector, section.page);
+		if (!flashProg(0, cfg ? "CFG" : "UFM", section.data))
+			return fail();
 		if (_verify) {
-			if (Verify(data, false, prog_op) == false)
-				return false;
+			set_address(sector, section.page);
+			if (!verifyFlashPages(section.data, cfg ? REG_CFG_FLASH : REG_UFM_FLASH))
+				return fail();
 		}
 	}
-
-	/* @TODO: missing usercode update */
-
-	/* LSC_INIT_ADDRESS */
-	if (_flash_sector == LATTICE_FLASH_CFG0) {
-		uint8_t tx[2] = {
-			(uint8_t)((FLASH_SEC_CFG0 >> 8) & 0xff),
-			(uint8_t)((FLASH_SEC_CFG0 >> 16) & 0xff)
-		};
-		wr_rd(RESET_CFG_ADDR, tx, 2, NULL, 0);
-	} else if (_flash_sector == LATTICE_FLASH_CFG1) {
-		uint8_t tx[2] = {
-			(uint8_t)((FLASH_SEC_CFG1 >> 8) & 0xff),
-			(uint8_t)((FLASH_SEC_CFG1 >> 16) & 0xff)
-		};
-		wr_rd(RESET_CFG_ADDR, tx, 2, NULL, 0);
+	if (!checkStatus(0, REG_STATUS_BUSY | REG_STATUS_FAIL))
+		return fail();
+	if (is_cfg) {
+		set_address(sectors[selected], 0);
+		if (jed.hasUserCode()) {
+			const uint32_t code = jed.userCode();
+			uint8_t tx[] = {uint8_t(code), uint8_t(code >> 8),
+				uint8_t(code >> 16), uint8_t(code >> 24)};
+			wr_rd(0xc2, tx, sizeof(tx), NULL, 0); // ISC_PROGRAM_USERCODE
+			if (!pollBusyFlag() || !checkStatus(0, REG_STATUS_FAIL) ||
+					(_verify && static_cast<uint32_t>(userCode()) != code)) {
+				printError("MachXO3D USERCODE write or verify failed");
+				return fail();
+			}
+		}
+		if (!writeProgramDone())
+			return fail();
 	}
-	_jtag->set_state(Jtag::RUN_TEST_IDLE);
-	_jtag->toggleClk(1000);
-
-	/* ISC program done 0x5E */
-	printInfo("Write program Done: ", false);
-	if (writeProgramDone() == false) {
-		printError("FAIL");
-		return false;
-	} else {
-		printSuccess("DONE");
-	}
-
-	/* bypass */
-	wr_rd(ISC_NOOP, NULL, 0, NULL, 0);
-
-	/* disable configuration mode */
-	printInfo("Disable configuration: ", false);
-	if (!DisableISC()) {
-		printError("FAIL");
-		return false;
-	} else {
-		printSuccess("DONE");
-	}
-
-	return true;
+	const bool disabled = DisableISC();
+	wr_rd(BYPASS, NULL, 0, NULL, 0);
+	_jtag->go_test_logic_reset();
+	return disabled;
 }
 
 bool Lattice::program_pubkey_MachXO3D()

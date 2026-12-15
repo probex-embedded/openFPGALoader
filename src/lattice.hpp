@@ -31,8 +31,7 @@ class Lattice: public Device, FlashInterface {
 		void program(unsigned int offset, bool unprotect_flash) override;
 		bool program_mem();
 		bool program_flash(unsigned int offset, bool unprotect_flash);
-		bool Verify(std::vector<std::string> data, bool unlock = false,
-				uint32_t flash_area = 0);
+		bool Verify(std::vector<std::string> data, bool unlock = false);
 		bool dumpFlash(uint32_t base_addr, uint32_t len) override {
 			return FlashInterface::dump(base_addr, len);
 		}

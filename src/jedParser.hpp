@@ -25,7 +25,7 @@ class JedParser: public ConfigBitstreamParser {
 		};
 
 	public:
-		JedParser(const std::string &filename, bool verbose = false);
+		JedParser(const std::string &filename, bool verbose = false, bool allow_sparse = false);
 		int parse() override;
 		void displayHeader() override;
 
@@ -39,6 +39,8 @@ class JedParser: public ConfigBitstreamParser {
 		}
 		std::string noteForSection(int id) {return _data_list[id].associatedPrevNote;}
 		bool hasFeatureBits() const {return _has_feabits;}
+		bool hasUserCode() const {return _has_user_code;}
+		uint32_t userCode() const {return _userCode;}
 		uint32_t feabits() {return _feabits;}
 		uint64_t featuresRow() {return _featuresRow;}
 
@@ -53,6 +55,7 @@ class JedParser: public ConfigBitstreamParser {
 
 		std::vector<struct jed_data> _data_list;
 		int _fuse_count;
+		bool _allow_sparse;
 		int _pin_count;
 		int _max_vect_test;
 		uint64_t _featuresRow;
@@ -61,6 +64,7 @@ class JedParser: public ConfigBitstreamParser {
 		uint16_t _checksum;
 		uint16_t _compute_checksum;
 		uint32_t _userCode;
+		bool _has_user_code;
 		uint8_t _security_settings;
 		uint8_t _default_fuse_state;
 		std::istringstream _ss;
