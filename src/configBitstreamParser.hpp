@@ -21,7 +21,7 @@ class ConfigBitstreamParser {
 		virtual ~ConfigBitstreamParser();
 		virtual int parse() = 0;
 		const uint8_t *getData() const {return _bit_data.data();}
-		int getLength() {return _bit_length;}
+		int64_t getLength() const {return _bit_length;}
 
 		/**
 		 * \brief return bitstream file name
@@ -66,7 +66,7 @@ class ConfigBitstreamParser {
 
 	protected:
 		std::string _filename;
-		int _bit_length;
+		int64_t _bit_length;
 		int _file_size;
 		bool _verbose;
 		std::vector<uint8_t> _bit_data;

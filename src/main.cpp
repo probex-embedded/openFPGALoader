@@ -788,7 +788,9 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 		return EXIT_FAILURE;
 	}
 	if (expected_jedec && flash.jedec_id() != expected_jedec) {
-		printError("Cyclone 10 GX JIC requires an MT25QU01G Flash");
+		printError(expected_jedec == 0x20bb22 ?
+			"Agilex 5 JIC requires an MT25QU02G Flash" :
+			"Cyclone 10 GX JIC requires an MT25QU01G Flash");
 		return EXIT_FAILURE;
 	}
 	flash.display_status_reg();
@@ -902,11 +904,11 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				if (board || args.offset || args.epcql1024 || args.unprotect_flash ||
 					args.protect_flash || args.bulk_erase_flash || args.enable_quad || args.disable_quad ||
 					args.prg_type != Device::WR_FLASH)
-					throw std::runtime_error("Cyclone 10 GX JIC requires direct SPI write at offset zero");
-				QuartusJicParser image(args.bit_file, QuartusJicParser::Model::Cyclone10Gx);
+					throw std::runtime_error("External-NOR JIC requires direct SPI write at offset zero");
+				QuartusJicParser image(args.bit_file, QuartusJicParser::Model::DirectSpiNor);
 				image.parse();
 				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::Nor);
-				return direct_spi_flash(args, spi, 64 * 1024, &image, 0x20bb21);
+				return direct_spi_flash(args, spi, 64 * 1024, &image, image.flashJedec());
 			} catch (const std::exception &error) {
 				printError(error.what());
 				return EXIT_FAILURE;

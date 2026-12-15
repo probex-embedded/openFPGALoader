@@ -14,13 +14,6 @@ QuartusJicParser::QuartusJicParser(const std::string &filename, Model model) :
 
 int QuartusJicParser::parse()
 {
-	const bool de10 = _model == Model::De10Nano;
-	const bool cyclone10 = _model == Model::Cyclone10Gx;
-	const uint32_t capacity = (cyclone10 ? 128U : de10 ? 8U : 2U) << 20;
-	const char *expected_fpga = cyclone10 ? "10CX220Y" : de10 ? "5CSEBA6" : "EP4CE22";
-	const char *expected_flash = cyclone10 ? "MT25QU01G" : de10 ? "EPCS64" : "EPCS16";
-	const uint8_t page_header[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0,
-		static_cast<uint8_t>(capacity >> 21), 1, 0};
 	const auto *data = reinterpret_cast<const uint8_t *>(_raw_data.data());
 	const size_t size = _raw_data.size();
 	if (size < 20 || std::memcmp(data, "JIC", 4) || ARRAY2INT32((data + 4)) != 0)
@@ -37,7 +30,7 @@ int QuartusJicParser::parse()
 		throw std::runtime_error("Invalid Quartus JIC checksum");
 
 	std::string_view fpga, flash;
-	const uint8_t *payload = nullptr;
+	std::string_view page;
 	bool has_checksum_record = false;
 	const uint32_t records = ARRAY2INT32((data + 8));
 	size_t pos = 12;
@@ -61,10 +54,9 @@ int QuartusJicParser::parse()
 		}
 		case 0x1c:
 			// Full address-zero image with Quartus's 12-byte page header.
-			if (payload || length != capacity + sizeof(page_header) ||
-					std::memcmp(record, page_header, sizeof(page_header)))
+			if (!page.empty() || !length)
 				throw std::runtime_error("Unsupported Quartus JIC Flash layout");
-			payload = record + sizeof(page_header);
+			page = std::string_view(reinterpret_cast<const char *>(record), length);
 			break;
 		case 0x01: case 0x03: case 0x1a: case 0x1e:
 			break;
@@ -78,14 +70,34 @@ int QuartusJicParser::parse()
 		}
 		pos += length;
 	}
-	if (pos != size || !payload || !has_checksum_record || fpga != expected_fpga || flash != expected_flash)
-		throw std::runtime_error("Expected a complete " + std::string(expected_fpga) + "/" +
-				expected_flash + " JIC");
+	if (pos != size || page.empty() || !has_checksum_record)
+		throw std::runtime_error("Expected a complete Quartus JIC");
+
+	uint32_t capacity = 0;
+	if (_model == Model::Ep4ce22 && fpga == "EP4CE22" && flash == "EPCS16") {
+		capacity = 2U << 20;
+	} else if (_model == Model::De10Nano && fpga == "5CSEBA6" && flash == "EPCS64") {
+		capacity = 8U << 20;
+	} else if (_model == Model::DirectSpiNor && fpga == "10CX220Y" && flash == "MT25QU01G") {
+		capacity = 128U << 20;
+		_flash_jedec = 0x20bb21;
+	} else if (_model == Model::DirectSpiNor && fpga == "A5ED065BB32AR0" && flash == "MT25QU02G") {
+		capacity = 256U << 20;
+		_flash_jedec = 0x20bb22;
+	} else {
+		throw std::runtime_error("Unexpected FPGA/Flash pair in Quartus JIC");
+	}
+	const uint8_t page_header[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0,
+		static_cast<uint8_t>(capacity >> 21), 1, 0};
+	if (page.size() != capacity + sizeof(page_header) ||
+			std::memcmp(page.data(), page_header, sizeof(page_header)))
+		throw std::runtime_error("Unsupported Quartus JIC Flash layout");
 
 	// JIC stores the payload in RPD order. SPI sends each byte MSB first.
+	const auto *payload = reinterpret_cast<const uint8_t *>(page.data()) + sizeof(page_header);
 	_bit_data.resize(capacity);
 	for (uint32_t i = 0; i < capacity; ++i)
 		_bit_data[i] = reverseByte(payload[i]);
-	_bit_length = capacity * 8;
+	_bit_length = int64_t(capacity) * 8;
 	return EXIT_SUCCESS;
 }
