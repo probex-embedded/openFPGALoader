@@ -248,6 +248,10 @@ int main(int argc, char **argv)
 			printError("MachXO5-NX JTAG supports up to 25 MHz");
 			return EXIT_FAILURE;
 		}
+		if (args.board == "topaz_tz170_j484_jtag" && args.freq > 10000000U) {
+			printError("Topaz Tz170 JTAG supports up to 10 MHz at 3.3 V");
+			return EXIT_FAILURE;
+		}
 		args.spi_flash_type = board->spi_bpi == SPI_FLASH;
 	}
 

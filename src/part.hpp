@@ -375,6 +375,9 @@ static std::map <uint32_t, fpga_model> fpga_list = {
 	{0x00220a79, {"efinix", "Trion",    "T55/T85/T120",     4}},
 	{0x00240a79, {"efinix", "Trion",    "T20BGA324/T35",    4}},
 
+	/* Efinix Topaz */
+	{0x00699a79, {"efinix", "Topaz", "Tz170", 5}},
+
 	/* Efinix Titanium */
 	{0x00660a79, {"efinix", "Titanium", "Ti60",             5}},
 	{0x00360a79, {"efinix", "Titanium", "Ti60ES",           5}},

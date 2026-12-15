@@ -56,6 +56,7 @@ class Efinix: public Device, FlashInterface {
 		enum efinix_family_t {
 			TITANIUM_FAMILY = 0,
 			TRION_FAMILY,
+			TOPAZ_FAMILY,
 			UNKNOWN_FAMILY  = 999
 		};
 		void init_common(const Device::prog_type_t &prg_type);
@@ -64,6 +65,7 @@ class Efinix: public Device, FlashInterface {
 				const int length, const bool unprotect_flash);
 #endif
 		bool programJTAG(const uint8_t *data, const int length);
+		bool programTopazJTAG(const uint8_t *data, int length);
 		bool post_flash_access() override;
 		bool prepare_flash_access() override;
 		FtdiSpi *_spi;

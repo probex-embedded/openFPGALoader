@@ -9,6 +9,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <memory>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -62,7 +64,13 @@ Efinix::Efinix(Jtag* jtag, const std::string &filename,
 
 	const uint32_t idcode = _jtag->get_target_device_id();
 	const std::string family = fpga_list[idcode].family;
-	if (family == "Titanium") {
+	if (family == "Topaz") {
+		if (_jtag->getClkFreq() > 10000000)
+			throw std::runtime_error("Topaz Tz170 JTAG supports up to 10 MHz at 3.3 V");
+		if (prg_type == Device::WR_SRAM && _file_extension != "bit")
+			throw std::runtime_error("Topaz Tz170 SRAM requires an Efinity JTAG .bit");
+		_fpga_family = TOPAZ_FAMILY;
+	} else if (family == "Titanium") {
 		if (_file_extension == "hex" && prg_type == Device::WR_SRAM) {
 			throw std::runtime_error("Error: loading (RAM) hex file is not "
 							   "allowed for Titanium devices");
@@ -177,16 +185,16 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 	if (_mode == Device::NONE_MODE)
 		return;
 
-	ConfigBitstreamParser *bit;
+	std::unique_ptr<ConfigBitstreamParser> bit;
 	try {
 		if (_file_extension == "hex" || _file_extension == "bit") {
-			bit = new EfinixHexParser(_filename, _mode == MEM_MODE);
+			bit = std::make_unique<EfinixHexParser>(_filename, _mode == MEM_MODE);
 		} else {
 			if (offset == 0 && _spi) {
 				printError("Error: can't write raw data at the beginning of the flash");
 				throw std::exception();
 			}
-			bit = new RawParser(_filename, false);
+			bit = std::make_unique<RawParser>(_filename, false);
 		}
 	} catch (std::exception &e) {
 		printError("FAIL: " + std::string(e.what()));
@@ -198,7 +206,6 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 		printSuccess("DONE");
 	} else {
 		printError("FAIL");
-		delete bit;
 		throw std::runtime_error("Efinix: Failed to parse file: " + _filename);
 	}
 
@@ -208,6 +215,18 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 	if (_verbose)
 		bit->displayHeader();
 
+	if (_fpga_family == TOPAZ_FAMILY && _mode == MEM_MODE) {
+		const auto hdr = bit->getHeader();
+		const auto device = hdr.find("device");
+		if (device != hdr.end()) {
+			auto target = device->second;
+			std::transform(target.begin(), target.end(), target.begin(),
+				[](unsigned char c) { return std::tolower(c); });
+			if (target != "tz170j484")
+				throw std::runtime_error("Topaz Tz170 bitstream device mismatch");
+		}
+	}
+
 	if (_mode == FLASH_MODE) {
 		try {
 			if (!_device_package.empty()) {
@@ -216,7 +235,6 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 				std::string target = _device_package;
 				std::transform(target.begin(), target.end(), target.begin(), ::tolower);
 				if (!device.empty() && device != target) {
-					delete bit;
 					throw std::runtime_error("device mismatch: " + device + " != " + target);
 				}
 			}
@@ -224,7 +242,6 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 			if(hdr.find("mode") != hdr.end()) {
 				std::string mode = bit->getHeaderVal("mode");
 				if (mode.find("passive") != std::string::npos) {
-					delete bit;
 					throw std::runtime_error("passive mode not supported for flash");
 				}
 			}
@@ -237,7 +254,6 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 	switch (_mode) {
 		case MEM_MODE:
 			if (!programJTAG(data, length)) {
-				delete bit;
 				throw std::runtime_error("Efinix: Failed to load bitstream");
 			}
 			break;
@@ -253,7 +269,6 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 #endif
 			}
 			if (!ret) {
-				delete bit;
 				throw std::runtime_error("Efinix: Failed to write bitstream in flash");
 			}
 			break;
@@ -261,7 +276,6 @@ void Efinix::program(unsigned int offset, bool unprotect_flash)
 			return;
 	}
 
-	delete bit;
 }
 
 bool Efinix::detect_flash()
@@ -362,8 +376,72 @@ bool Efinix::programSPI(unsigned int offset, const uint8_t *data,
 #define ENTERUSER      0x07
 #define USER1          0x08
 
+bool Efinix::programTopazJTAG(const uint8_t *data, int length)
+{
+	if (length <= 0)
+		return false;
+	const auto check_id = [&]() {
+		uint8_t id[4] = {};
+		_jtag->shiftIR(IDCODE, _irlen);
+		_jtag->shiftDR(nullptr, id, 32);
+		return id[0] == 0x79 && id[1] == 0x9a && id[2] == 0x69 && !(id[3] & 0x0f);
+	};
+	_jtag->go_test_logic_reset();
+	if (!check_id()) {
+		printError("Topaz Tz170 JTAG IDCODE check failed");
+		return false;
+	}
+	// AN038: Clock the image and its zero flush in one Shift-DR scan.
+	_jtag->shiftIR(PROGRAM, _irlen, Jtag::EXIT1_IR);
+	const int burst = _jtag->preferred_xfer_bits(512 * 8) / 8;
+	const std::array<uint8_t, 375> zeros{}; // 3,000 extra clocks in AN038's SVF example.
+	std::vector<uint8_t> echo(std::max(burst, int(zeros.size())));
+	uint8_t carry = 0;
+	bool first = true;
+	const auto shift = [&](const uint8_t *input, int size, Jtag::tapState_t end) {
+		_jtag->shiftDR(input, echo.data(), size * 8, end);
+		for (int i = 0; i < size; ++i) {
+			const uint8_t expected = uint8_t((input[i] << 1) | carry);
+			if ((echo[i] ^ expected) & (first ? 0xfe : 0xff))
+				return false;
+			carry = input[i] >> 7;
+			first = false;
+		}
+		return true;
+	};
+
+	for (int offset = 0; offset < length;) {
+		const int count = std::min(burst, length - offset);
+		if (!shift(data + offset, count, Jtag::SHIFT_DR)) {
+			_jtag->go_test_logic_reset();
+			_jtag->flush();
+			printError("Topaz Tz170 configuration TDO echo mismatch");
+			return false;
+		}
+		offset += count;
+	}
+	if (!shift(zeros.data(), zeros.size(), Jtag::EXIT1_DR)) {
+		_jtag->go_test_logic_reset();
+		_jtag->flush();
+		printError("Topaz Tz170 configuration TDO echo mismatch in zero flush");
+		return false;
+	}
+	_jtag->shiftIR(ENTERUSER, _irlen, Jtag::RUN_TEST_IDLE);
+	_jtag->toggleClk(100);
+	_jtag->flush();
+	usleep(25); // Tz170 tUSER minimum.
+	if (!check_id()) {
+		printError("Topaz Tz170 JTAG IDCODE check failed after ENTERUSER");
+		return false;
+	}
+	printSuccess("Topaz Tz170 JTAG transport verified");
+	return true;
+}
+
 bool Efinix::programJTAG(const uint8_t *data, const int length)
 {
+	if (_fpga_family == TOPAZ_FAMILY)
+		return programTopazJTAG(data, length);
 	int xfer_len = _jtag->preferred_xfer_bits(512 * 8) / 8;
 	Jtag::tapState_t tx_end;
 
@@ -438,6 +516,10 @@ bool Efinix::post_flash_access()
 
 bool Efinix::prepare_flash_access()
 {
+	if (_fpga_family == TOPAZ_FAMILY) {
+		printError("Use the Efinity Topaz Flash bridge and its exported SVF with ProbeX Raw JTAG");
+		return false;
+	}
 	if (_skip_load_bridge) {
 		printInfo("Skip loading bridge for spiOverjtag");
 		return true;
