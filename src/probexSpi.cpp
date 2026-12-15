@@ -231,6 +231,37 @@ void ProbeXSpi::configureEfinix(const uint8_t *data, uint32_t length)
 	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
 }
 
+void ProbeXSpi::configureLogos2Serial(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+	// UG040005 Figure 2-15: TPL <= 11ms, TINIT2CLK >= 200us.
+	// MODE[2:0] is strapped to 111. The fixture combines INIT_FLAG_N and CFG_DONE.
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(100us);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: Logos2 configuration status stayed high in reset");
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(12ms);
+	transfer(nullptr, data, nullptr, length);
+
+	// Keep clocking Type 1 NOPs while waiting for DONE (optional PLL lock).
+	std::array<uint8_t, 128> nops{};
+	for (unsigned i = 0; i < nops.size(); i += 4)
+		nops[i] = 0xa0;
+	const auto deadline = std::chrono::steady_clock::now() + 500ms;
+	do {
+		if (command(spi, {config_io}, 3)[2] == 1) {
+			// At least 100 additional clocks after CFG_DONE is high.
+			transfer(nullptr, nops.data(), nullptr, 16);
+			if (command(spi, {config_io}, 3)[2] == 1)
+				return;
+			throw std::runtime_error("ProbeX: Logos2 INIT/DONE fell during wakeup");
+		}
+		transfer(nullptr, nops.data(), nullptr, nops.size());
+	} while (std::chrono::steady_clock::now() < deadline);
+	throw std::runtime_error("ProbeX: Logos2 INIT/DONE did not report success");
+}
+
 void ProbeXSpi::configurePgl22g(const uint8_t *data, uint32_t length)
 {
 	using namespace std::chrono_literals;
