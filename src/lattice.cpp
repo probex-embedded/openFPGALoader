@@ -1000,6 +1000,8 @@ bool Lattice::post_flash_access()
 		if (!ret) {
 			printError("FAIL");
 			displayReadReg(readStatusReg());
+			_jtag->go_test_logic_reset();
+			_jtag->flush();
 			return false;
 		} else {
 			printSuccess("DONE");
@@ -2285,6 +2287,8 @@ bool Lattice::loadConfiguration()
 		mask |= REG_STATUS_FAIL | REG_STATUS_CNF_CHK_MASK;
 	else if (_fpga_family == MACHXO3D_FAMILY)
 		mask |= REG_STATUS_FAIL | REG_STATUS_MACHXO3D_CNF_CHK_MASK;
+	else if (_fpga_family == NEXUS_FAMILY)
+		mask |= REG_STATUS_FAIL | REG_STATUS_BUSY | REG_NEXUS_STATUS_BSE_ERR_MASK;
 	else if (_fpga_family == MACHXO5_FAMILY)
 		mask |= REG_STATUS_FAIL | REG_STATUS_BUSY | REG_NEXUS_STATUS_BSE_ERR_MASK
 			| (UINT64_C(7) << 28) | (UINT64_C(1) << 23);
