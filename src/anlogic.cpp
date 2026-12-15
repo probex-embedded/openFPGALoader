@@ -67,10 +67,8 @@ void Anlogic::program(unsigned int offset, bool unprotect_flash)
 	AnlogicBitParser bit(_filename, (_mode == Device::MEM_MODE), _verbose);
 
 	printInfo("Parse file ", false);
-	if (bit.parse() == EXIT_FAILURE) {
-		printError("FAIL");
-		return;
-	}
+	if (bit.parse() == EXIT_FAILURE)
+		throw std::runtime_error("Anlogic bitstream parse failed");
 
 	printSuccess("DONE");
 
@@ -81,7 +79,8 @@ void Anlogic::program(unsigned int offset, bool unprotect_flash)
 	int len = bit.getLength() / 8;
 
 	if (_mode == Device::SPI_MODE) {
-		FlashInterface::write(offset, data, len, unprotect_flash);
+		if (!FlashInterface::write(offset, data, len, unprotect_flash))
+			throw std::runtime_error("Anlogic SPI Flash programming or verification failed");
 		return;
 	}
 
