@@ -32,16 +32,12 @@ class Lattice: public Device, FlashInterface {
 		bool program_mem();
 		bool program_flash(unsigned int offset, bool unprotect_flash);
 		bool Verify(std::vector<std::string> data, bool unlock = false);
-		bool dumpFlash(uint32_t base_addr, uint32_t len) override {
-			return FlashInterface::dump(base_addr, len);
-		}
+		bool dumpFlash(uint32_t base_addr, uint32_t len) override;
 
 		/*!
 		 * \brief display SPI flash ID and status register
 		 */
-		bool detect_flash() override {
-			return FlashInterface::detect_flash();
-		}
+		bool detect_flash() override;
 		/*!
 		 * \brief protect SPI flash blocks
 		 */
@@ -77,6 +73,7 @@ class Lattice: public Device, FlashInterface {
 			NEXUS_FAMILY = 4,
 			ECP3_FAMILY,
 			MACHXO3LF_FAMILY,
+			MACHXO5_FAMILY,
 			UNKNOWN_FAMILY = 999
 		};
 
@@ -96,6 +93,11 @@ class Lattice: public Device, FlashInterface {
 		bool program_intFlash(ConfigBitstreamParser *_cbp);
 		bool verifyFlashPages(const std::vector<std::string> &data, uint8_t command);
 		bool program_extFlash(unsigned int offset, bool unprotect_flash);
+		bool program_machxo5_flash(uint32_t offset, bool unprotect);
+		bool open_machxo5_flash();
+		void close_machxo5_flash();
+		void read_machxo5_flash(uint32_t address, uint8_t *data, uint32_t length);
+		void wait_machxo5_flash();
 		bool wr_rd(uint8_t cmd, uint8_t *tx, int tx_len,
 				uint8_t *rx, int rx_len, bool verbose = false);
 		/*!

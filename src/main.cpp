@@ -244,6 +244,10 @@ int main(int argc, char **argv)
 		 */
 		if (args.freq == 0)
 			args.freq = board->default_freq;
+		if (args.board == "machxo5_25_evn" && args.freq > 25000000U) {
+			printError("MachXO5-NX JTAG supports up to 25 MHz");
+			return EXIT_FAILURE;
+		}
 		args.spi_flash_type = board->spi_bpi == SPI_FLASH;
 	}
 
@@ -654,19 +658,20 @@ int main(int argc, char **argv)
 		fpga->read_register(args.read_register);
 	}
 
+	bool flash_ok = true;
 	/* unprotect SPI flash */
 	if (args.unprotect_flash && args.bit_file.empty()) {
-		fpga->unprotect_flash();
+		flash_ok = fpga->unprotect_flash() && flash_ok;
 	}
 
 	/* bulk erase SPI flash */
 	if (args.bulk_erase_flash && args.bit_file.empty()) {
-		fpga->bulk_erase_flash();
+		flash_ok = fpga->bulk_erase_flash() && flash_ok;
 	}
 
 	/* protect SPI flash */
 	if (args.protect_flash != 0) {
-		fpga->protect_flash(args.protect_flash);
+		flash_ok = fpga->protect_flash(args.protect_flash) && flash_ok;
 	}
 
 	/* Enable/disable SPI Flash quad mode */
@@ -689,22 +694,24 @@ int main(int argc, char **argv)
 
 	/* detect/display flash */
 	if (args.detect_flash != 0) {
-		fpga->detect_flash();
+		flash_ok = fpga->detect_flash() && flash_ok;
 	}
 
 	if (args.prg_type == Device::RD_FLASH) {
 		if (args.file_size == 0) {
 			printError("Error: 0 size for dump");
+			flash_ok = false;
 		} else {
-			fpga->dumpFlash(args.offset, args.file_size);
+			flash_ok = fpga->dumpFlash(args.offset, args.file_size) && flash_ok;
 		}
 	}
 
-	if (args.reset)
+	if (flash_ok && args.reset)
 		fpga->reset();
 
 	delete(fpga);
 	delete(jtag);
+	return flash_ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 #ifdef ENABLE_XVC_SERVER

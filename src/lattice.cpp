@@ -13,6 +13,8 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <fstream>
 #include <chrono>
 #include <thread>
 #include <iomanip>
@@ -231,6 +233,10 @@ Lattice::Lattice(Jtag *jtag, const std::string filename, const std::string &file
 		_fpga_family = ECP3_FAMILY;
 	} else if (family == "ECP5") {
 		_fpga_family = ECP5_FAMILY;
+	} else if (family == "MachXO5NX") {
+		_fpga_family = MACHXO5_FAMILY;
+		if (_jtag->getClkFreq() > 25000000)
+			throw std::runtime_error("MachXO5-NX JTAG supports up to 25 MHz");
 	} else if (family == "CrosslinkNX") {
 		_fpga_family = NEXUS_FAMILY;
 	} else if (family == "CertusNX") {
@@ -295,7 +301,13 @@ bool Lattice::checkStatus(uint64_t val, uint64_t mask)
 
 bool Lattice::preload()
 {
-	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO3LF_FAMILY
+	if (_fpga_family == MACHXO5_FAMILY) {
+		// LFMXO5-25 BBG400 BSDL: 602 boundary cells.
+		uint8_t ones[76];
+		memset(ones, 0xff, sizeof(ones));
+		_jtag->shiftIR(PRELOAD_SAMPLE, 8, Jtag::RUN_TEST_IDLE);
+		_jtag->shiftDR(ones, NULL, 602, Jtag::RUN_TEST_IDLE);
+	} else if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO3LF_FAMILY
 			|| _fpga_family == MACHXO3D_FAMILY) {
 		// Shift all ones through the complete boundary register. Its size
 		// depends on the device, but only the final register contents matter.
@@ -335,12 +347,13 @@ bool Lattice::program_mem()
 
 	/* read ID Code 0xE0 and compare to bitstream */
 	uint32_t bit_idcode = std::stoul(_bit.getHeaderVal("idcode").c_str(), NULL, 16);
-	const bool nexus = _fpga_family == NEXUS_FAMILY;
+	const bool xo5 = _fpga_family == MACHXO5_FAMILY;
+	const bool nexus = _fpga_family == NEXUS_FAMILY || xo5;
 	const bool xo_flash = _fpga_family == MACHXO2_FAMILY || _fpga_family == MACHXO3LF_FAMILY;
 	const bool xo3d = _fpga_family == MACHXO3D_FAMILY;
 	const bool encrypted = nexus && _bit.encrypted();
 	uint32_t idcode = encrypted ? _jtag->get_target_device_id() : idCode();
-	if (idcode != bit_idcode) {
+	if ((xo5 ? (idcode ^ bit_idcode) & 0x0fffffffU : idcode ^ bit_idcode) != 0) {
 		char mess[256];
 		snprintf(mess, 256, "mismatch between target's idcode and bitstream idcode\n"
 			"\tbitstream has 0x%08X hardware requires 0x%08x", bit_idcode, idcode);
@@ -354,6 +367,14 @@ bool Lattice::program_mem()
 	}
 
 	preload();
+	const auto abort_after_enable = [this, xo5]() {
+		if (xo5) {
+			DisableISC();
+			_jtag->go_test_logic_reset();
+			_jtag->flush();
+		}
+		return false;
+	};
 
 	/* LSC_REFRESH 0x79 -- "Equivalent to toggle PROGRAMN pin"
 	 * We REFRESH only if the fpga is in a status of error due to
@@ -405,7 +426,7 @@ bool Lattice::program_mem()
 	if (!EnableISC(0x00)) {
 		printError("FAIL");
 		displayReadReg(readStatusReg());
-		return false;
+		return abort_after_enable();
 	} else {
 		printSuccess("DONE");
 	}
@@ -447,23 +468,23 @@ bool Lattice::program_mem()
 	 */
 	printInfo("SRAM erase: ", false);
 	uint32_t mask_erase[1] = {FLASH_ERASE_SRAM};
-	if (_fpga_family == NEXUS_FAMILY){
+	if (nexus) {
 		mask_erase[0] = 0x00;
 	}
 	if (flashErase(mask_erase[0]) == false) {
 		printError("FAIL");
 		displayReadReg(readStatusReg());
-		return false;
+		return abort_after_enable();
 	} else {
 		printSuccess("DONE");
 	}
 
-	if (_fpga_family == NEXUS_FAMILY) {
+	if (nexus) {
 		printInfo("SRAM erase check: ", false);
 		uint64_t status = readStatusReg();
 		if ((status & 0x000000000002100) != 0) {
 			printError("FAIL");
-			return false;
+			return abort_after_enable();
 		} else {
 			printSuccess("DONE");
 		}
@@ -573,6 +594,8 @@ bool Lattice::program_mem()
 			status_val = REG_STATUS_DONE;
 			status_mask = REG_STATUS_DONE | REG_STATUS_BUSY | REG_STATUS_FAIL
 				| REG_NEXUS_STATUS_BSE_ERR_MASK;
+			if (xo5)
+				status_mask |= UINT64_C(7) << 28; // EXEC, ID and invalid instruction.
 			if (encrypted) {
 				status_mask |= REG_NEXUS_STATUS_AUTH_DONE;
 				status_val |= REG_NEXUS_STATUS_AUTH_DONE;
@@ -878,6 +901,10 @@ bool Lattice::program_intFlash(ConfigBitstreamParser *_cbp)
 
 bool Lattice::prepare_flash_access()
 {
+	if (_fpga_family == MACHXO5_FAMILY) {
+		printError("MachXO5-NX uses the dedicated internal Flash operations");
+		return false;
+	}
 	if (_skip_load_bridge) {
 		printInfo("Skip switching to SPI access");
 		return true;
@@ -1071,8 +1098,268 @@ bool Lattice::program_extFlash(unsigned int offset, bool unprotect_flash)
 	return ret;
 }
 
+namespace {
+constexpr uint32_t xo5_block = 64 * 1024;
+constexpr uint32_t xo5_capacity = 4 * 1024 * 1024;
+constexpr uint32_t xo5_page = 256;
+constexpr uint32_t xo5_read_chunk = 4096;
+
+std::array<uint8_t, 3> xo5_flash_address(uint32_t addr)
+{
+	return {uint8_t(addr >> 16), uint8_t(addr >> 8), uint8_t(addr)};
+}
+}
+
+bool Lattice::open_machxo5_flash()
+{
+	if (_skip_load_bridge || _jtag->get_chain_len() != 1) {
+		printError("MachXO5-NX internal Flash requires a single TAP and the built-in SPI bridge");
+		return false;
+	}
+	if ((idCode() & 0x0fffffffU) != 0x010f7043) {
+		printError("MachXO5-NX internal Flash requires LFMXO5-25");
+		return false;
+	}
+	if (readStatusReg() & ((1U << 5) | (1U << 11))) {
+		printError("MachXO5-NX internal Flash read access is protected");
+		return false;
+	}
+
+	// FPGA-TN-02271 §§6.10, 7.3: SPI CS is driven by Shift-DR.
+	_jtag->shiftIR(BYPASS, 8, Jtag::RUN_TEST_IDLE);
+	_jtag->shiftIR(0x3a, 8, Jtag::RUN_TEST_IDLE);
+	_jtag->toggleClk(1);
+	try {
+		uint8_t id[4] = {};
+		spi_put(0xab, nullptr, id, sizeof(id));
+		if (id[3] == 0x15) {
+			_jtag->flush();
+			std::this_thread::sleep_for(std::chrono::microseconds(50));
+			return true;
+		}
+	} catch (...) {
+		close_machxo5_flash();
+		throw;
+	}
+	close_machxo5_flash();
+	printError("MachXO5-NX unexpected internal Flash signature (expected 0x15)");
+	return false;
+}
+
+void Lattice::close_machxo5_flash()
+{
+	_jtag->shiftIR(BYPASS, 8, Jtag::RUN_TEST_IDLE);
+	_jtag->go_test_logic_reset();
+	_jtag->flush();
+}
+
+void Lattice::read_machxo5_flash(uint32_t address, uint8_t *data, uint32_t length)
+{
+	uint8_t read[xo5_read_chunk + 4];
+	while (length) {
+		const uint32_t count = std::min(length, xo5_read_chunk);
+		uint8_t tx[xo5_read_chunk + 4] = {};
+		const auto addr = xo5_flash_address(address);
+		std::copy(addr.begin(), addr.end(), tx);
+		spi_put(0x0b, tx, read, count + 4);
+		std::memcpy(data, read + 4, count);
+		data += count;
+		address += count;
+		length -= count;
+	}
+}
+
+void Lattice::wait_machxo5_flash()
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	do {
+		uint8_t status = 0;
+		spi_put(0x05, nullptr, &status, 1);
+		if (!(status & 1))
+			return;
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+	} while (std::chrono::steady_clock::now() < deadline);
+	throw std::runtime_error("MachXO5-NX internal Flash busy timeout");
+}
+
+bool Lattice::detect_flash()
+{
+	if (_fpga_family != MACHXO5_FAMILY)
+		return FlashInterface::detect_flash();
+	if (!open_machxo5_flash())
+		return false;
+	close_machxo5_flash();
+	printInfo("MachXO5-NX internal Flash: ID 0x15, 4 MiB");
+	return true;
+}
+
+bool Lattice::dumpFlash(uint32_t base_addr, uint32_t len)
+{
+	if (_fpga_family != MACHXO5_FAMILY)
+		return FlashInterface::dump(base_addr, len);
+	if (!len || base_addr >= xo5_capacity || len > xo5_capacity - base_addr) {
+		printError("MachXO5-NX internal Flash read range exceeds 4 MiB");
+		return false;
+	}
+
+	std::vector<uint8_t> data(len);
+	if (!open_machxo5_flash())
+		return false;
+	try {
+		wait_machxo5_flash();
+		read_machxo5_flash(base_addr, data.data(), len);
+	} catch (...) {
+		close_machxo5_flash();
+		throw;
+	}
+	close_machxo5_flash();
+	std::ofstream file(_filename, std::ios::binary);
+	file.write(reinterpret_cast<const char *>(data.data()), data.size());
+	file.close();
+	if (!file)
+		printError("MachXO5-NX could not write Flash dump file");
+	return bool(file);
+}
+
+bool Lattice::program_machxo5_flash(uint32_t offset, bool unprotect)
+{
+	if (unprotect || (_file_extension != "bin" && _file_extension != "mcs")) {
+		printError("MachXO5-NX Flash requires a raw .bin or addressed .mcs image and ordinary write access");
+		return false;
+	}
+
+	std::vector<FlashDataSection> sections;
+	if (_file_extension == "mcs") {
+		if (offset != 0) {
+			printError("MachXO5-NX .mcs uses absolute Flash addresses");
+			return false;
+		}
+		McsParser image(_filename, false, _verbose);
+		if (image.parse() != EXIT_SUCCESS)
+			return false;
+		sections = image.getRecords();
+	} else {
+		RawParser image(_filename, false);
+		if (image.parse() != EXIT_SUCCESS || image.getLength() <= 0)
+			return false;
+		sections.emplace_back(offset);
+		sections.back().append(image.getData(), image.getLength() / 8U);
+	}
+	std::sort(sections.begin(), sections.end(), [](const auto &a, const auto &b) {
+		return a.getStartAddr() < b.getStartAddr();
+	});
+	uint32_t previous_end = 0;
+	for (const auto &section : sections) {
+		const uint32_t address = section.getStartAddr();
+		if (!section.getLength() || address < previous_end || address >= xo5_capacity ||
+				section.getLength() > xo5_capacity - address) {
+			printError("MachXO5-NX internal Flash image overlaps or exceeds 4 MiB");
+			return false;
+		}
+		previous_end = section.getCurrentAddr();
+	}
+	if (sections.empty()) {
+		printError("MachXO5-NX Flash image is empty");
+		return false;
+	}
+	if (readStatusReg() & (UINT64_C(1) << 10)) {
+		printError("MachXO5-NX internal Flash write access is protected");
+		return false;
+	}
+
+	if (!open_machxo5_flash())
+		return false;
+	bool reload = false;
+	try {
+		struct Block {
+			std::array<uint8_t, xo5_block> data;
+			bool changed = false;
+		};
+		std::map<uint32_t, Block> blocks;
+		wait_machxo5_flash();
+		for (const auto &section : sections) {
+			uint32_t address = section.getStartAddr();
+			for (size_t cursor = 0; cursor < section.getLength();) {
+				const uint32_t base = address & ~(xo5_block - 1);
+				const size_t within = address - base;
+				const size_t count = std::min(xo5_block - within, section.getLength() - cursor);
+				auto [it, inserted] = blocks.try_emplace(base);
+				auto &block = it->second;
+				if (inserted)
+					read_machxo5_flash(base, block.data.data(), xo5_block);
+				auto source = section.getRecord().begin() + cursor;
+				auto dest = block.data.begin() + within;
+				if (!std::equal(source, source + count, dest)) {
+					std::copy_n(source, count, dest);
+					block.changed = true;
+				}
+				cursor += count;
+				address += count;
+			}
+		}
+		const auto write_enable = [this]() {
+			spi_put(0x06, nullptr, nullptr, 0);
+			uint8_t status = 0;
+			spi_put(0x05, nullptr, &status, 1);
+			if ((status & 0x1f) != 0x02)
+				throw std::runtime_error("MachXO5-NX internal Flash did not enable an unprotected write");
+		};
+		auto program_block = [&](uint32_t base, const Block &block) {
+			if (!block.changed)
+				return;
+			const auto addr = xo5_flash_address(base);
+			write_enable();
+			spi_put(0xd8, addr.data(), nullptr, addr.size());
+			wait_machxo5_flash();
+			for (uint32_t off = 0; off < xo5_block; off += xo5_page) {
+				const auto page = block.data.begin() + off;
+				if (std::all_of(page, page + xo5_page, [](uint8_t v) { return v == 0xff; }))
+					continue;
+				uint8_t tx[xo5_page + 3];
+				const auto addr = xo5_flash_address(base + off);
+				std::copy(addr.begin(), addr.end(), tx);
+				std::copy_n(page, xo5_page, tx + 3);
+				write_enable();
+				spi_put(0x02, tx, nullptr, sizeof(tx));
+				wait_machxo5_flash();
+			}
+			std::array<uint8_t, xo5_block> verified;
+			read_machxo5_flash(base, verified.data(), verified.size());
+			const auto diff = std::mismatch(block.data.begin(), block.data.end(), verified.begin());
+			if (diff.first != block.data.end())
+				throw std::runtime_error("MachXO5-NX internal Flash verify failed at byte " +
+					std::to_string(base + (diff.first - block.data.begin())));
+			// The 25K layout puts the header, CFG and memory-init areas below user data.
+			reload |= base < 0x2e0000 || base == 0x3f0000;
+		};
+		for (const auto &[base, block] : blocks)
+			if (base)
+				program_block(base, block);
+		// Publish the primary boot jump table after verifying all referenced data.
+		const auto header = blocks.find(0);
+		if (header != blocks.end())
+			program_block(0, header->second);
+	} catch (const std::exception &error) {
+		close_machxo5_flash();
+		printError(error.what());
+		return false;
+	}
+	close_machxo5_flash();
+	printSuccess("MachXO5-NX internal Flash verified");
+	if (!reload || _skip_reset)
+		return true;
+	const bool configured = loadConfiguration();
+	_jtag->go_test_logic_reset();
+	_jtag->flush();
+	if (!configured)
+		printError("MachXO5-NX REFRESH did not load the primary boot image");
+	return configured;
+}
+
 bool Lattice::program_flash(unsigned int offset, bool unprotect_flash)
 {
+	if (_fpga_family == MACHXO5_FAMILY)
+		return program_machxo5_flash(offset, unprotect_flash);
 	/* read ID Code 0xE0 */
 	if (_verbose) {
 		printf("IDCode : %x\n", idCode());
@@ -1207,7 +1494,7 @@ bool Lattice::DisableISC()
 	}
 	wr_rd(ISC_DISABLE, NULL, 0, NULL, 0);
 	_jtag->set_state(Jtag::RUN_TEST_IDLE);
-	if (_fpga_family == NEXUS_FAMILY) {
+	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO5_FAMILY) {
 		_jtag->toggleClk(2);
 		wr_rd(BYPASS, NULL, 0, NULL, 0);
 		_jtag->set_state(Jtag::RUN_TEST_IDLE);
@@ -1318,7 +1605,7 @@ bool Lattice::checkID()
  * accordingly to _fpga_family
  */
 int Lattice::get_statusreg_size(){
-	if (_fpga_family == NEXUS_FAMILY) {
+	if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO5_FAMILY) {
 		return 64;
 	} else{
 		return 32;
@@ -1505,6 +1792,12 @@ const std::map<int, std::map<std::string, std::list<Lattice::reg_struct_t>>> Lat
 
 void Lattice::displayReadReg(uint64_t dev)
 {
+	if (_fpga_family == MACHXO5_FAMILY) {
+		printf("MachXO5-NX status: 0x%016" PRIx64 " DONE=%u BUSY=%u FAIL=%u BSE=%u\n",
+			dev, unsigned((dev >> 8) & 1), unsigned((dev >> 12) & 1),
+			unsigned((dev >> 13) & 1), unsigned((dev >> 24) & 0xf));
+		return;
+	}
 	if (_fpga_family == ECP3_FAMILY || _fpga_family == NEXUS_FAMILY) {
 		auto rc = reg_content.find(_fpga_family);
 		if (rc == reg_content.end()) {
@@ -1618,6 +1911,19 @@ void Lattice::displayReadReg(uint64_t dev)
 
 bool Lattice::pollBusyFlag(bool verbose)
 {
+	if (_fpga_family == MACHXO5_FAMILY) {
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+		do {
+			uint8_t busy = 0;
+			_jtag->shiftIR(READ_BUSY_FLAG, 8, Jtag::RUN_TEST_IDLE);
+			_jtag->shiftDR(nullptr, &busy, 1, Jtag::RUN_TEST_IDLE);
+			if (!(busy & 1))
+				return true;
+			std::this_thread::sleep_for(std::chrono::microseconds(100));
+		} while (std::chrono::steady_clock::now() < deadline);
+		printError("MachXO5-NX configuration busy timeout");
+		return false;
+	}
 	uint8_t rx;
 	int timeout = 0;
 	do {
@@ -1650,8 +1956,8 @@ bool Lattice::flashErase(uint32_t  mask)
 			(uint8_t)((mask >> 16) & 0xff)
 		};
 		wr_rd(FLASH_ERASE, tx, 2, NULL, 0);
-	} else if (_fpga_family == NEXUS_FAMILY) {
-		// Nexus ISC_ERASE has a 16-bit JTAG data register (FPGA-TN-02099).
+	} else if (_fpga_family == NEXUS_FAMILY || _fpga_family == MACHXO5_FAMILY) {
+		// Both Nexus ISC_ERASE registers are 16 bits (FPGA-TN-02099/02271).
 		uint8_t tx[2] = {static_cast<uint8_t>(mask), static_cast<uint8_t>(mask >> 8)};
 		wr_rd(FLASH_ERASE, tx, 2, NULL, 0);
 	} else if (_fpga_family == ECP3_FAMILY) {
@@ -1668,6 +1974,11 @@ bool Lattice::flashErase(uint32_t  mask)
 	if (_fpga_family == NEXUS_FAMILY) {
 		_jtag->toggleClk(100);
 		usleep_ecp3(1000000);
+	} else if (_fpga_family == MACHXO5_FAMILY) {
+		_jtag->toggleClk(1);
+		_jtag->flush();
+		// FPGA-TN-02271, Table 6.5: LFMXO5-25 SRAM erase is 1.92 ms.
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
 	} else {
 		_jtag->toggleClk(1000);
 	}
@@ -1825,6 +2136,9 @@ bool Lattice::loadConfiguration()
 		mask |= REG_STATUS_FAIL | REG_STATUS_CNF_CHK_MASK;
 	else if (_fpga_family == MACHXO3D_FAMILY)
 		mask |= REG_STATUS_FAIL | REG_STATUS_MACHXO3D_CNF_CHK_MASK;
+	else if (_fpga_family == MACHXO5_FAMILY)
+		mask |= REG_STATUS_FAIL | REG_STATUS_BUSY | REG_NEXUS_STATUS_BSE_ERR_MASK
+			| (UINT64_C(7) << 28) | (UINT64_C(1) << 23);
 	if (!checkStatus(REG_STATUS_DONE, mask))
 		return false;
 	return true;
