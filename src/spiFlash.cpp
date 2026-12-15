@@ -158,7 +158,7 @@ SPIFlash::SPIFlash(FlashInterface *spi, bool unprotect, int8_t verbose, bool epc
 	read_id();
 	// IS25WP256D dedicated commands work in either global address mode.
 	_use_4b_opcodes = jedec_id() == 0x9d7019 || is_winbond_dedicated_4b(jedec_id()) ||
-		is_macronix_dedicated_4b(jedec_id());
+		is_macronix_dedicated_4b(jedec_id()) || jedec_id() == 0x010219;
 
 	/* A Micron flash larger than 16MB leaves reset in the address mode set
 	 * by its nonvolatile configuration register, and Intel Active Serial
@@ -919,6 +919,14 @@ void SPIFlash::read_id()
 
 	if (_verbose > 0)
 		printf("read %x\n", _jedec_id);
+	// The same JEDEC ID is shared by S25FL256S with 64 KiB and 256 KiB
+	// erase blocks. The block-preserving writer is sized for 64 KiB.
+	if (jedec_id() == 0x010219) {
+		if (_spi->spi_put(0x9f, nullptr, rx, 5) != 0 ||
+				rx[0] != 0x01 || rx[1] != 0x02 || rx[2] != 0x19 ||
+				rx[3] != 0x4d || rx[4] != 0x01)
+			throw std::runtime_error("S25FL256S: expected 64 KiB erase blocks");
+	}
 	auto t = flash_list.find(_jedec_id >> 8);
 	if (t != flash_list.end()) {
 		_flash_model = &(*t).second;
