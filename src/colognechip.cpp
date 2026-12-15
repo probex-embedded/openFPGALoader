@@ -13,6 +13,7 @@
 #define JTAG_SPI_BYPASS 0x05
 #define SLEEP_US 500
 
+#ifdef USE_LIBFTDI
 CologneChip::CologneChip(FtdiSpi *spi, const std::string &filename,
 	const std::string &file_type, Device::prog_type_t prg_type,
 	uint16_t rstn_pin, uint16_t done_pin, uint16_t fail_pin, uint16_t oen_pin,
@@ -32,48 +33,46 @@ CologneChip::CologneChip(FtdiSpi *spi, const std::string &filename,
 	}
 }
 
+#endif
+
 CologneChip::CologneChip(Jtag* jtag, const std::string &filename,
 	const std::string &file_type, Device::prog_type_t prg_type,
 	const std::string &board_name, const std::string &cable_name,
 	bool verify, int8_t verbose) :
-	Device(jtag, filename, file_type, verify, verbose)
+	Device(jtag, filename, file_type, verify, verbose),
+	FlashInterface(filename, verbose, 0, verify)
 {
-	_spi = nullptr;
+	// Only use reset and status GPIO exposed by the selected cable.
+#ifdef USE_LIBFTDI
+	_ftdi_jtag = dynamic_cast<FtdiJtagMPSSE *>(jtag->get_ll_class());
+	if (_ftdi_jtag) {
+		std::string spi_board;
+		if (cable_name == "gatemate_pgm" && board_name == "-")
+			spi_board = "gatemate_pgm_spi";
+		else if (board_name != "-")
+			spi_board = std::regex_replace(board_name, std::regex("jtag"), "spi");
 
-	/* check which cable/board we're using in order to select pin definitions */
-	std::string ftdi_board_name;
-	if ((board_name != "-") && (cable_name != "dirtyJtag")) {
-		ftdi_board_name = std::regex_replace(board_name, std::regex("jtag"), "spi");
-	} else if (cable_name == "gatemate_pgm") {
-		ftdi_board_name = "gatemate_pgm_spi";
-	} else if (cable_name == "dirtyJtag") {
-#ifdef ENABLE_DIRTYJTAG
-		_dirtyjtag = reinterpret_cast<DirtyJtag *>(_jtag->_jtag);
-		_rstn_pin = (1 << 6);
-		_done_pin = 0;
-		_fail_pin = 0;
-		_oen_pin  = 0;
+		const auto board = board_list.find(spi_board);
+		if (board != board_list.end()) {
+			_rstn_pin = board->second.reset_pin;
+			_done_pin = board->second.done_pin;
+			_fail_pin = DBUS6;
+			_oen_pin = board->second.oe_pin;
+			_ftdi_jtag->gpio_set_input(_done_pin | _fail_pin);
+			_ftdi_jtag->gpio_set_output(_rstn_pin | _oen_pin);
+		} else {
+			_ftdi_jtag = nullptr;
+		}
+	}
 #else
-		std::cerr << "Jtag: support for dirtyJtag cable was not enabled at compile time" << std::endl;
-		throw std::exception();
+	(void)board_name;
+	(void)cable_name;
 #endif
-	}
-
-	if (ftdi_board_name != "") {
-		target_board_t *board = &(board_list[ftdi_board_name]);
-
-		/* pin configurations valid for both evaluation board and programmer */
-		_rstn_pin  = board->reset_pin;
-		_done_pin  = board->done_pin;
-		_fail_pin = DBUS6;
-		_oen_pin   = board->oe_pin;
-
-		/* cast _jtag->_jtag from JtagInterface to FtdiJtagMPSSE to access GPIO */
-		_ftdi_jtag = reinterpret_cast<FtdiJtagMPSSE *>(_jtag->_jtag);
-
-		_ftdi_jtag->gpio_set_input(_done_pin | _fail_pin);
-		_ftdi_jtag->gpio_set_output(_rstn_pin | _oen_pin);
-	}
+#ifdef ENABLE_DIRTYJTAG
+	_dirtyjtag = dynamic_cast<DirtyJtag *>(jtag->get_ll_class());
+	if (_dirtyjtag)
+		_rstn_pin = 1U << 6;
+#endif
 
 	if (prg_type == Device::WR_SRAM) {
 		_mode = Device::MEM_MODE;
@@ -87,23 +86,30 @@ CologneChip::CologneChip(Jtag* jtag, const std::string &filename,
  */
 void CologneChip::reset()
 {
+#ifdef USE_LIBFTDI
 	if (_spi) {
 		_spi->gpio_clear(_rstn_pin | _oen_pin);
 		usleep(SLEEP_US);
 		_spi->gpio_set(_rstn_pin);
-	} else if (_ftdi_jtag) {
+		return;
+	}
+	if (_ftdi_jtag) {
 		_ftdi_jtag->gpio_clear(_rstn_pin | _oen_pin);
 		usleep(SLEEP_US);
 		_ftdi_jtag->gpio_set(_rstn_pin);
+		return;
+	}
+#endif
 #ifdef ENABLE_DIRTYJTAG
-	} else if (_dirtyjtag) {
+	if (_dirtyjtag) {
 		_dirtyjtag->gpio_clear(_rstn_pin);
 		_dirtyjtag->gpio_set(_rstn_pin);
-		usleep(2 * SLEEP_US); // 2x because it fails with windows
-#endif
+		usleep(2 * SLEEP_US);
 	}
+#endif
 }
 
+#ifdef USE_LIBFTDI
 /**
  * Obtain CFG_DONE and CFG_FAILED signals. Configuration is successful if
  * CFG_DONE=true and CFG_FAILED=false.
@@ -140,38 +146,43 @@ void CologneChip::waitCfgDone()
 	}
 }
 
+#endif
+
 bool CologneChip::prepare_flash_access()
 {
+#ifdef USE_LIBFTDI
 	if (_spi) {
-		/* enable output and hold reset */
 		_spi->gpio_clear(_rstn_pin | _oen_pin);
 	} else if (_ftdi_jtag) {
-		/* enable output and disable reset */
 		_ftdi_jtag->gpio_clear(_oen_pin);
 		_ftdi_jtag->gpio_set(_rstn_pin);
+	}
+#endif
 #ifdef ENABLE_DIRTYJTAG
-	} else if (_dirtyjtag) {
+	if (_dirtyjtag) {
 		_dirtyjtag->gpio_clear(_rstn_pin);
 		_dirtyjtag->gpio_set(_rstn_pin);
 		usleep(SLEEP_US);
-#endif
 	}
-
+#endif
 	return true;
 }
 
 bool CologneChip::post_flash_access()
 {
-	if (_spi) {
-		/* disable output and release reset */
-		_spi->gpio_set(_rstn_pin | _oen_pin);
-	} else if (_ftdi_jtag) {
-		/* disable output */
-		_ftdi_jtag->gpio_set(_oen_pin);
+	if (_jtag) {
+		// End the last SPI bypass scan before releasing the connector.
+		_jtag->go_test_logic_reset();
+		_jtag->flush();
 	}
+#ifdef USE_LIBFTDI
+	if (_spi)
+		_spi->gpio_set(_rstn_pin | _oen_pin);
+	else if (_ftdi_jtag)
+		_ftdi_jtag->gpio_set(_oen_pin);
+#endif
 	usleep(SLEEP_US);
 	reset();
-
 	return true;
 }
 
@@ -185,11 +196,14 @@ bool CologneChip::detect_flash()
 
 	printInfo("Read Flash ", false);
 	try {
-		std::unique_ptr<SPIFlash> flash(_spi ?
-				new SPIFlash(reinterpret_cast<FlashInterface *>(_spi), false, _verbose):
-				new SPIFlash(this, false, _verbose));
-		flash->read_id();
-		flash->display_status_reg();
+		FlashInterface *bus = this;
+#ifdef USE_LIBFTDI
+		if (_spi)
+			bus = reinterpret_cast<FlashInterface *>(_spi);
+#endif
+		SPIFlash flash(bus, false, _verbose);
+		flash.read_id();
+		flash.display_status_reg();
 	} catch (std::exception &e) {
 		printError("Fail");
 		printError(std::string(e.what()));
@@ -209,10 +223,13 @@ bool CologneChip::dumpFlash(uint32_t base_addr, uint32_t len)
 
 	printInfo("Read Flash ", false);
 	try {
-		std::unique_ptr<SPIFlash> flash(_spi ?
-				new SPIFlash(reinterpret_cast<FlashInterface *>(_spi), false, _verbose):
-				new SPIFlash(this, false, _verbose));
-		flash->dump(_filename, base_addr, len);
+		FlashInterface *bus = this;
+#ifdef USE_LIBFTDI
+		if (_spi)
+			bus = reinterpret_cast<FlashInterface *>(_spi);
+#endif
+		SPIFlash flash(bus, false, _verbose);
+		flash.dump(_filename, base_addr, len);
 	} catch (std::exception &e) {
 		printError("Fail");
 		printError(std::string(e.what()));
@@ -269,7 +286,8 @@ void CologneChip::program(unsigned int offset, bool unprotect_flash)
 		}
 	}
 
-	cfg->parse();
+	if (cfg->parse() != EXIT_SUCCESS || cfg->getLength() == 0)
+		throw std::runtime_error("GateMate: invalid or empty bitstream");
 
 	const uint8_t *data = cfg->getData();
 	int length = cfg->getLength() / 8;
@@ -278,20 +296,25 @@ void CologneChip::program(unsigned int offset, bool unprotect_flash)
 		case Device::FLASH_MODE:
 			if (_jtag != NULL)
 				programJTAG_flash(offset, data, length, unprotect_flash);
+#ifdef USE_LIBFTDI
 			else
 				programSPI_flash(offset, data, length, unprotect_flash);
+#endif
 			break;
 		case Device::MEM_MODE:
 			if (_jtag != NULL)
 				programJTAG_sram(data, length);
+#ifdef USE_LIBFTDI
 			else
 				programSPI_sram(data, length);
+#endif
 			break;
 		default: /* avoid warning */
 			break;
 	}
 }
 
+#ifdef USE_LIBFTDI
 /**
  * Write configuration into FPGA latches via SPI after active reset.
  * CFG_MD[3:0] must be set to 0x4 (SPI passive).
@@ -339,6 +362,8 @@ void CologneChip::programSPI_flash(unsigned int offset, const uint8_t *data,
 	_spi->gpio_set(_oen_pin);
 }
 
+#endif
+
 /**
  * Write configuration into FPGA latches via JTAG after active reset.
  * CFG_MD[3:0] must be set to 0xC (JTAG).
@@ -369,7 +394,7 @@ void CologneChip::programJTAG_sram(const uint8_t *data, int length)
 
 	Jtag::tapState_t next_state = Jtag::SHIFT_DR;
 	for (int i = 0; i < length; i += size) {
-		if (length < i + size) {
+		if (length <= i + size) {
 			size = length-i;
 			next_state = Jtag::RUN_TEST_IDLE;
 		}
@@ -381,12 +406,15 @@ void CologneChip::programJTAG_sram(const uint8_t *data, int length)
 		progress.display(i);
 	}
 
+	_jtag->flush();
 	progress.done();
 
+#ifdef USE_LIBFTDI
 	if (_ftdi_jtag) {
 		waitCfgDone();
 		_ftdi_jtag->gpio_set(_oen_pin);
 	}
+#endif
 }
 
 /**
@@ -399,14 +427,8 @@ void CologneChip::programJTAG_flash(unsigned int offset, const uint8_t *data,
 	/* hold device in reset for a moment */
 	reset();
 
-	SPIFlash flash(this, unprotect_flash, _verbose);
-	flash.erase_and_prog(offset, data, length);
-
-	/* verify write if required */
-	if (_verify)
-		flash.verify(offset, data, length);
-
-	post_flash_access();
+	if (!FlashInterface::write(offset, data, length, unprotect_flash))
+		throw std::runtime_error("GateMate: SPI Flash programming or verification failed");
 }
 
 /**

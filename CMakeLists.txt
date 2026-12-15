@@ -89,7 +89,7 @@ option(ENABLE_VENDORS_ALL         "Enable all vendors support"                  
 
 option(ENABLE_ALTERA_SUPPORT      "enable Altera FPGAs Support"                            ${ENABLE_VENDORS_ALL})
 option(ENABLE_ANLOGIC_SUPPORT     "enable Anlogic FPGAs Support"                           ${ENABLE_VENDORS_ALL})
-option(ENABLE_COLOGNECHIP_SUPPORT "enable CologneChip FPGAs Support (requires libftdi)"    ${ENABLE_VENDORS_ALL})
+option(ENABLE_COLOGNECHIP_SUPPORT "enable CologneChip FPGAs Support"    ${ENABLE_VENDORS_ALL})
 option(ENABLE_EFINIX_SUPPORT      "enable Efinix FPGAs Support"         ${ENABLE_VENDORS_ALL})
 option(ENABLE_GOWIN_SUPPORT       "enable Gowin FPGAs Support"                             ${ENABLE_VENDORS_ALL})
 option(ENABLE_ICE40_SUPPORT       "enable Ice40 FPGAs Support (requires libftdi)"          ${ENABLE_VENDORS_ALL})
@@ -368,6 +368,23 @@ else()
 	message("Efinix support disabled")
 endif(ENABLE_EFINIX_SUPPORT)
 
+# CologneChip Drivers / Files parsers.
+if (ENABLE_COLOGNECHIP_SUPPORT)
+	list(APPEND OPENFPGALOADER_SOURCE
+		src/colognechip.cpp
+		src/colognechipCfgParser.cpp
+	)
+
+	list(APPEND OPENFPGALOADER_HEADERS
+		src/colognechip.hpp
+		src/colognechipCfgParser.hpp
+	)
+	add_definitions(-DENABLE_COLOGNECHIP_SUPPORT=1)
+	message("CologneChip support enabled")
+else()
+	message("CologneChip support disabled")
+endif(ENABLE_COLOGNECHIP_SUPPORT)
+
 # FTDI Based cables
 if (${USE_LIBFTDI})
 	add_definitions(-DUSE_LIBFTDI)
@@ -387,23 +404,6 @@ if (${USE_LIBFTDI})
 		src/ftdipp_mpsse.hpp
 		src/ftdispi.hpp
 	)
-
-	# CologneChip Drivers / Files parsers.
-	if (ENABLE_COLOGNECHIP_SUPPORT)
-		list(APPEND OPENFPGALOADER_SOURCE
-			src/colognechip.cpp
-			src/colognechipCfgParser.cpp
-		)
-
-		list(APPEND OPENFPGALOADER_HEADERS
-			src/colognechip.hpp
-			src/colognechipCfgParser.hpp
-		)
-		add_definitions(-DENABLE_COLOGNECHIP_SUPPORT=1)
-		message("CologneChip support enabled")
-	else()
-		message("CologneChip support disabled")
-	endif(ENABLE_COLOGNECHIP_SUPPORT)
 
 	# ICE40 Driver.
 	if (ENABLE_ICE40_SUPPORT)

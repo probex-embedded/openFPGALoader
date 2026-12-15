@@ -16,8 +16,10 @@
 #include "dirtyJtag.hpp"
 #endif
 #include "jtag.hpp"
+#ifdef USE_LIBFTDI
 #include "ftdispi.hpp"
 #include "ftdiJtagMPSSE.hpp"
+#endif
 #include "rawParser.hpp"
 #include "colognechipCfgParser.hpp"
 #include "spiFlash.hpp"
@@ -25,18 +27,22 @@
 
 class CologneChip: public Device, FlashInterface {
 	public:
+#ifdef USE_LIBFTDI
 		CologneChip(FtdiSpi *spi, const std::string &filename,
 			const std::string &file_type, Device::prog_type_t prg_type,
 			uint16_t rstn_pin, uint16_t done_pin, uint16_t fail_pin, uint16_t oen_pin,
 			bool verify, int8_t verbose);
+#endif
 		CologneChip(Jtag* jtag, const std::string &filename,
 			const std::string &file_type, Device::prog_type_t prg_type,
 			const std::string &board_name, const std::string &cable_name,
 			bool verify, int8_t verbose);
 		~CologneChip() {}
 
+#ifdef USE_LIBFTDI
 		bool cfgDone();
 		void waitCfgDone();
+#endif
 		bool detect_flash() override;
 		bool dumpFlash(uint32_t base_addr, uint32_t len) override;
 		virtual bool protect_flash(uint32_t len) override {
@@ -56,9 +62,11 @@ class CologneChip: public Device, FlashInterface {
 		bool post_flash_access() override;
 
 	private:
+#ifdef USE_LIBFTDI
 		void programSPI_sram(const uint8_t *data, int length);
 		void programSPI_flash(unsigned int offset, const uint8_t *data, int length,
 				bool unprotect_flash);
+#endif
 		void programJTAG_sram(const uint8_t *data, int length);
 		void programJTAG_flash(unsigned int offset, const uint8_t *data, int length,
 				bool unprotect_flash);
@@ -70,15 +78,17 @@ class CologneChip: public Device, FlashInterface {
 		int spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond, uint32_t timeout,
 					 bool verbose=false) override;
 
-		FtdiSpi *_spi = NULL;
-		FtdiJtagMPSSE *_ftdi_jtag = NULL;
+#ifdef USE_LIBFTDI
+		FtdiSpi *_spi = nullptr;
+		FtdiJtagMPSSE *_ftdi_jtag = nullptr;
+#endif
 #ifdef ENABLE_DIRTYJTAG
 		DirtyJtag *_dirtyjtag = NULL;
 #endif
-		uint16_t _rstn_pin;
-		uint16_t _done_pin;
-		uint16_t _fail_pin;
-		uint16_t _oen_pin;
+		uint16_t _rstn_pin = 0;
+		uint16_t _done_pin = 0;
+		uint16_t _fail_pin = 0;
+		uint16_t _oen_pin = 0;
 };
 
 #endif // SRC_COLOGNECHIP_HPP_
