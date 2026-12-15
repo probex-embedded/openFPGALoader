@@ -436,16 +436,19 @@ struct Altera::max10_mem_t {
 	uint32_t pgm_success_addr;
 };
 
+static const Altera::max10_mem_t max10_10m08_layout = {
+	.check_addr0 = 0x80005,
+	.dsm_addr = 0x0000, .dsm_len = 512,
+	.ufm_addr = 0x0200, .ufm_len = {4096, 4096},
+	.cfm_addr = 0x2200, .cfm_len = {35840, 14848, 20992},
+	.sectors_erase_addr = {0x17ffff, 0x27ffff, 0x37ffff, 0x47ffff, 0x57ffff},
+	.done_bit_addr = 0x0009,
+	.pgm_success_addr = 0x000b,
+};
+
 const std::map<uint32_t, Altera::max10_mem_t> Altera::max10_memory_map = {
-	{0x031820dd, { // 10M08SAU
-		.check_addr0 = 0x80005,  // check_addr0
-		.dsm_addr = 0x0000, .dsm_len = 512,  // DSM
-		.ufm_addr = 0x0200, .ufm_len = {4096, 4096},  // UFM
-		.cfm_addr = 0x2200, .cfm_len = {35840, 14848, 20992},  // CFM
-		.sectors_erase_addr = {0x17ffff, 0x27ffff, 0x37ffff, 0x47ffff, 0x57ffff}, // sectors erase address
-		.done_bit_addr = 0x0009,  // done bit
-		.pgm_success_addr = 0x000b}  // program success addr
-	},
+	{0x031820dd, max10_10m08_layout}, // 10M08S
+	{0x031020dd, max10_10m08_layout}, // 10M08D
 	{0x031830dd, { // 10M16SA
 		.check_addr0 = 0x80009,  // check_addr0
 		.dsm_addr = 0x0000, .dsm_len = 1024,  // DSM
