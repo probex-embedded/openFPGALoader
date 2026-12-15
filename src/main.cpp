@@ -828,6 +828,49 @@ static int direct_spi_flash(const struct arguments &args, FlashInterface &spi, i
 	return EXIT_SUCCESS;
 }
 
+#ifdef ENABLE_PROBEX
+static uint32_t pango_word(const uint8_t *p)
+{
+	return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+		(uint32_t(p[2]) << 8) | p[3];
+}
+
+// UG040005 Type 1/2 packet lengths and DESYNC, followed by 100 NOPs.
+static bool pango_complete_compressed_stream(const uint8_t *data, unsigned length)
+{
+	constexpr uint32_t nop = 0xa0000000U;
+	uint32_t previous = 0;
+	bool memory_write = false;
+	while (length >= 4) {
+		const uint32_t packet = pango_word(data);
+		data += 4;
+		length -= 4;
+		unsigned words = 0;
+		if (packet >> 27 == 0x15U)
+			words = packet & 0x003fffffU;
+		else if (packet >> 27 == 9U && previous == 0xa9400000U) {
+			words = packet & 0x07ffffffU;
+			memory_write |= words != 0;
+		} else if (packet != nop)
+			return false;
+		if (words > length / 4)
+			return false;
+		if (packet == 0xa8800001U && pango_word(data) == 0x0bU) {
+			if (!memory_write || length != 4 + 100 * 4)
+				return false;
+			for (unsigned offset = 4; offset < length; offset += 4)
+				if (pango_word(data + offset) != nop)
+					return false;
+			return true;
+		}
+		data += words * 4;
+		length -= words * 4;
+		previous = packet;
+	}
+	return false;
+}
+#endif
+
 int spi_comm(struct arguments args, const cable_t &cable,
 	const jtag_pins_conf_t *pins_config, target_board_t *board)
 {
@@ -970,6 +1013,7 @@ int spi_comm(struct arguments args, const cable_t &cable,
 			{"pgl22g_mbg324_serial", "PGL22G-MBG324", "Logos-PGL22G-", "-MBG324", 0x00303899U, false},
 			{"pg2l25h_mbg325_serial", "PG2L25H-MBG325", "Logos2-PG2L25H-", "-MBG325", 0x00600899U, false},
 			{"pg2l50h_fbg484_serial", "PG2L50H-FBG484", "Logos2-PG2L50H-", "-FBG484", 0x00601899U, false},
+			{"pg2l100h_fbg484_serial", "PG2L100H-FBG484", "Logos2-PG2L100H-", "-FBG484", 0x00602899U, false},
 			{"pg2l100h_fbg676_serial", "PG2L100H-FBG676", "Logos2-PG2L100H-", "-FBG676", 0x00602899U, false},
 			{"pg2l200h_fbb676_serial", "PG2L200H-FBB676", "Logos2-PG2L200H-", "-FBB676", 0x00603899U, false},
 		};
@@ -989,34 +1033,36 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				if (bit.parse() != EXIT_SUCCESS || bit.getLength() / 8 < payload_start + 1024)
 					throw std::runtime_error("ProbeX: invalid or truncated Pango .sbit");
 				const uint8_t *data = bit.getData();
-				const auto word = [](const uint8_t *p) {
-					return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
-						(uint32_t(p[2]) << 8) | p[3];
-				};
 				const unsigned length = bit.getLength() / 8 - payload_start;
 				const std::string header(reinterpret_cast<const char *>(data), 256);
-				if (word(data + payload_start - 4) != length || length % 4 ||
+				const uint32_t declared_length = pango_word(data + payload_start - 4);
+				const bool shorter = declared_length > length && declared_length % 4 == 0 &&
+					std::strncmp(pango->device, "Logos2-", 7) == 0;
+				if ((!shorter && declared_length != length) || length % 4 ||
 				    header.find(pango->device) == std::string::npos ||
 				    header.find(std::string(pango->package) + '\0') == std::string::npos ||
-				    word(data + payload_start) != 0xffffffffU)
+				    pango_word(data + payload_start) != 0xffffffffU)
 					throw std::runtime_error(std::string("ProbeX: expected a ") + pango->name + " PDS .sbit");
 				data += payload_start;
-				bool have_sync = false, have_id = false, have_control = false;
+				unsigned packet_start = 0;
+				bool have_id = false, have_control = false;
 				for (unsigned i = 0; i < 1020 && !have_control; i += 4) {
-					const uint32_t packet = word(data + i);
-					if (packet == 0x01332d94U)
-						have_sync = true;
-					if (have_sync && packet == 0xa8400001U) {
-						have_id = (word(data + i + 4) & 0x0fffffffU) == pango->idcode;
+					const uint32_t packet = pango_word(data + i);
+					if (!packet_start && packet == 0x01332d94U)
+						packet_start = i + 4;
+					if (packet_start && packet == 0xa8400001U) {
+						have_id = (pango_word(data + i + 4) & 0x0fffffffU) == pango->idcode;
 						i += 4;
 					} else if (have_id && packet == 0xa8c00001U) {
-						if (slave_spi && (word(data + i + 4) & 0x10U))
+						if (slave_spi && (pango_word(data + i + 4) & 0x10U))
 							throw std::runtime_error("ProbeX: export .sbit without Persist Slave SPI Pin");
 						have_control = true;
 					}
 				}
 				if (!have_control)
 					throw std::runtime_error("ProbeX: missing Pango sync, matching IDR, or CTRL0R");
+				if (shorter && !pango_complete_compressed_stream(data + packet_start, length - packet_start))
+					throw std::runtime_error("ProbeX: incomplete compressed PDS .sbit");
 				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num,
 					slave_spi ? ProbeXSpi::Use::Pgl22g : ProbeXSpi::Use::PangoSerial);
 				if (slave_spi)
