@@ -391,10 +391,14 @@ int SPIFlash::read(int base_addr, uint8_t *data, int len)
 	if ((_epcql1024 || _epcs) && (base_addr < 0 || len < 0 || uint64_t(base_addr) + len > capacity_bytes()))
 		return -1;
 
+	// Leave space for a four-byte address in the bridge transfer.
+	const int maximum = _spi->spi_max_data_length();
 	while (len > 0) {
+		int size = maximum ? std::min(len, maximum - 4) : len;
 		// Sequential EPCQ-L reads wrap within the selected die.
-		const int size = _epcql1024 ? std::min(len, int(epcql1024_die_bytes -
-			(uint32_t(base_addr) % epcql1024_die_bytes))) : len;
+		if (_epcql1024)
+			size = std::min(size, int(epcql1024_die_bytes -
+					(uint32_t(base_addr) % epcql1024_die_bytes)));
 		uint8_t read_cmd = FLASH_READ;
 		uint8_t tx[size + 4], rx[size + 4];
 		const bool four_bytes = _use_4b_opcodes || int64_t(base_addr) + size > 0x1000000;

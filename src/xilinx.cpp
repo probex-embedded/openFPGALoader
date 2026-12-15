@@ -2429,6 +2429,10 @@ int Xilinx::spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond,
 int Xilinx::spi_put_v2(uint8_t cmd, const uint8_t *tx, uint8_t *rx,
 		uint32_t len)
 {
+	if (len > spi_max_data_length()) {
+		printError("SPI-over-JTAG v2 transaction exceeds the bridge length field");
+		return -EMSGSIZE;
+	}
 	const uint32_t real_len = len + 1;  // rx/tx length + cmd
 	uint32_t kPktLen = real_len + 2;  // One header and +1 due to the needs of an additional bit/byte
 	uint8_t mode = 0x01;

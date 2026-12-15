@@ -168,6 +168,7 @@ class Xilinx: public Device, FlashInterface {
 
 		/* spi interface */
 		using FlashInterface::spi_put;
+	uint32_t spi_max_data_length() const override { return _soj_is_v2 ? 8190U : 0; }
 		int spi_put(uint8_t cmd, const uint8_t *tx, uint8_t *rx,
 				uint32_t len) override;
 		int spi_wait(uint8_t cmd, uint8_t mask, uint8_t cond,

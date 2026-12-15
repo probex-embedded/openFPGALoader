@@ -97,6 +97,8 @@ class FlashInterface {
 	 */
 	virtual int spi_put(const uint8_t *tx, uint8_t *rx, uint32_t len);
 	virtual uint32_t epcs_probe_clock() const { return 0; }
+	// Maximum data bytes in one spi_put, excluding the opcode. Zero means unlimited.
+	virtual uint32_t spi_max_data_length() const { return 0; }
 
 	/*!
 	 * \brief wait until register content and mask match cond, or timeout
