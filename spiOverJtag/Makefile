@@ -16,7 +16,7 @@ XILINX_PARTS := xc3s500evq100 \
 	xcku5p-ffvb676 \
 	xcvu9p-flga2104 xcvu9p-fsgd2104 xcvu37p-fsvh2892 xcvu7p-flvb2104 \
 	xcau7p-sbvc484 xcau10p-sbvb484 xcau10p-ffvb676 \
-	xcau15p-ffvb676
+	xcau15p-ffvb676 xcau25p-ffvb676
 XILINX_BIT_FILES := $(addsuffix .bit.gz,$(addprefix spiOverJtag_, $(XILINX_PARTS)))
 
 ALTERA_PARTS := 10cl025256 10cl016484 10cl055484 10cl006144 \

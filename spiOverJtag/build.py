@@ -172,6 +172,8 @@ if tool in ["ise", "vivado"]:
         "xcau10p-sbvb484"  : "xcau10p_sbvb484",
         "xcau10p-ffvb676"  : "xcau10p_ffvb676",
         "xcau15p-ffvb676"  : "xcau15p_ffvb676",
+        # These FFVB676 devices use the same dedicated STARTUPE3 connections.
+        "xcau25p-ffvb676"  : "xcau15p_ffvb676",
     }.get(part, pkg_name)
     if tool == "ise":
         cst_type = "UCF"
@@ -241,7 +243,7 @@ if tool in ["ise", "vivado"]:
                 }
             elif part in ["xcau10p-ffvb676", "xcau10p-sbvb484", "xcau7p-sbvc484"]:
                 tool_options = {"part": part + "-1-e"}
-            elif part == "xcau15p-ffvb676":
+            elif part in ["xcau15p-ffvb676", "xcau25p-ffvb676"]:
                 tool_options = {"part": part + "-2-e"}
         else:
             tool_options = {"part": part + "-1"}
