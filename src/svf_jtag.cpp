@@ -322,8 +322,23 @@ void SVF_jtag::handle_instruction(std::vector<std::string> const &vstr)
 		if (_verbose) std::cout << "endir value : " << vstr[1] << std::endl;
 		_endir = (Jtag::tapState_t)fsm_state[vstr[1]];
 	} else if (!vstr[0].compare("STATE")) {
-		if (_verbose) std::cout << "state value : " << vstr[1] << std::endl;
-		_jtag->set_state((Jtag::tapState_t)fsm_state[vstr[1]]);
+		if (vstr.size() < 2)
+			throw std::runtime_error("STATE requires a TAP state");
+		std::vector<Jtag::tapState_t> path;
+		for (size_t i = 1; i < vstr.size(); ++i) {
+			const auto state = fsm_state.find(vstr[i]);
+			if (state == fsm_state.end())
+				throw std::runtime_error("unknown SVF TAP state: " + vstr[i]);
+			path.push_back(static_cast<Jtag::tapState_t>(state->second));
+		}
+		const auto last = path.back();
+		if (last != Jtag::TEST_LOGIC_RESET && last != Jtag::RUN_TEST_IDLE &&
+				last != Jtag::PAUSE_IR && last != Jtag::PAUSE_DR)
+			throw std::runtime_error("STATE requires a stable endpoint");
+		if (path.size() > 1 || last == Jtag::TEST_LOGIC_RESET)
+			_jtag->set_state_path(path);
+		else
+			_jtag->set_state(last);
 	} else if (!vstr[0].compare("RUNTEST")) {
 		parse_runtest(vstr);
 	} else if (!vstr[0].compare("HIR")) {
@@ -468,7 +483,7 @@ void SVF_jtag::parse(std::string filename)
 	}
 	catch (std::exception &e)
 	{
-		std::cerr << "Cannot proceed because of error(s) at line " << std::dec << lineno << std::endl;
+		std::cerr << "Cannot proceed because of error(s) at line " << std::dec << lineno << ": " << e.what() << std::endl;
 		progress.fail();
 		throw;
 	}

@@ -8,6 +8,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <stdexcept>
 #include <unistd.h>
 #include <vector>
 #include <string>
@@ -540,6 +541,38 @@ int Jtag::shiftIR(unsigned char *tdi, unsigned char *tdo, int irlen, tapState_t 
 	}
 
 	return 0;
+}
+
+void Jtag::set_state_path(const std::vector<tapState_t> &path)
+{
+	static constexpr tapState_t next[][2] = {
+		{RUN_TEST_IDLE, TEST_LOGIC_RESET}, {RUN_TEST_IDLE, SELECT_DR_SCAN},
+		{CAPTURE_DR, SELECT_IR_SCAN}, {SHIFT_DR, EXIT1_DR},
+		{SHIFT_DR, EXIT1_DR}, {PAUSE_DR, UPDATE_DR},
+		{PAUSE_DR, EXIT2_DR}, {SHIFT_DR, UPDATE_DR},
+		{RUN_TEST_IDLE, SELECT_DR_SCAN}, {CAPTURE_IR, TEST_LOGIC_RESET},
+		{SHIFT_IR, EXIT1_IR}, {SHIFT_IR, EXIT1_IR},
+		{PAUSE_IR, UPDATE_IR}, {PAUSE_IR, EXIT2_IR},
+		{SHIFT_IR, UPDATE_IR}, {RUN_TEST_IDLE, SELECT_DR_SCAN},
+	};
+	std::vector<uint8_t> tms;
+	auto current = _state;
+	for (const auto state : path) {
+		if (state == TEST_LOGIC_RESET) {
+			tms.insert(tms.end(), 6, 1);
+		} else if (current >= UNKNOWN ||
+				(state != next[current][0] && state != next[current][1])) {
+			throw std::runtime_error(std::string("nonadjacent SVF TAP transition: ") +
+					getStateName(current) + " to " + getStateName(state));
+		} else {
+			tms.push_back(state != next[current][0]);
+		}
+		current = state;
+	}
+	_curr_tdi = 1;
+	for (const auto bit : tms)
+		setTMS(bit);
+	_state = current;
 }
 
 void Jtag::set_state(tapState_t newState, const uint8_t tdi)

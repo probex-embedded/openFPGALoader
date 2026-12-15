@@ -135,6 +135,7 @@ class Jtag {
 
 	void toggleClk(int nb, uint8_t tdi = 0);
 	void go_test_logic_reset();
+	void set_state_path(const std::vector<tapState_t> &path);
 	void set_state(tapState_t newState, const uint8_t tdi = 1);
 	int flushTMS(bool flush_buffer = false);
 	void flush() {flushTMS(); _jtag->flush();}
