@@ -43,7 +43,7 @@ XVC_client::XVC_client(const std::string &ip_addr, int port,
 	if (!open_connection(ip_addr))
 		throw std::runtime_error("connection failure");
 
-	uint8_t buffer[2048];
+	uint8_t buffer[2049] = {};
 	if (xfer_pkt("getinfo:", NULL, 0, buffer, 2048) <= 0) {
 		cleanup();
 		throw std::runtime_error("can't read info");
@@ -62,7 +62,11 @@ XVC_client::XVC_client(const std::string &ip_addr, int port,
 
 	_server_name = std::move(toto[0]);
 	_server_vers = std::move(toto[1]);
-	_buffer_size = stoi(toto[2]) / 2;  // buffer_size is for tms + tdi
+	_buffer_size = stoi(toto[2]) / 8;  // XVC advertises bits per vector
+	if (_buffer_size < 1 || _buffer_size > 1024 * 1024) {
+		cleanup();
+		throw std::runtime_error("invalid XVC vector size");
+	}
 	_preferred_xfer_bits = _buffer_size * 8;
 
 	_xfer_buf = reinterpret_cast<uint8_t *>(malloc(sizeof(uint8_t)
@@ -227,24 +231,25 @@ int XVC_client::flush()
 int XVC_client::setClkFreq(uint32_t clkHz)
 {
 	double clk_periodf = (1e9 / clkHz);
-	uint32_t clk_period = static_cast<uint32_t>(floor(clk_periodf));
+	uint32_t clk_period = static_cast<uint32_t>(ceil(clk_periodf));
 
 	_xfer_buf[0] = static_cast<uint8_t>((clk_period >>  0) & 0xff);
 	_xfer_buf[1] = static_cast<uint8_t>((clk_period >>  8) & 0xff);
 	_xfer_buf[2] = static_cast<uint8_t>((clk_period >> 16) & 0xff);
 	_xfer_buf[3] = static_cast<uint8_t>((clk_period >> 24) & 0xff);
 
-	if (xfer_pkt("settck:", _xfer_buf, 4, _xfer_buf, 4) <= 0) {
+	if (xfer_pkt("settck:", _xfer_buf, 4, _xfer_buf, 4, true) != 4) {
 		printError("setClkFreq: fail to configure frequency");
 		return -EXIT_FAILURE;
 	}
 
-	printf("freq %d %lf %d %d\n", clkHz, clk_periodf, clk_period,
-			atoi((const char *)_xfer_buf));
-	printf("%x %x %x %x\n", _xfer_buf[0], _xfer_buf[1],
-			_xfer_buf[2], _xfer_buf[3]);
-
-	_clkHZ = clkHz;
+	const uint32_t period = static_cast<uint32_t>(_xfer_buf[0]) |
+		(static_cast<uint32_t>(_xfer_buf[1]) << 8) |
+		(static_cast<uint32_t>(_xfer_buf[2]) << 16) |
+		(static_cast<uint32_t>(_xfer_buf[3]) << 24);
+	if (period == 0)
+		return -EXIT_FAILURE;
+	_clkHZ = 1000000000 / period;
 	return _clkHZ;
 }
 
@@ -358,7 +363,17 @@ xvc_ssize_t XVC_client::xfer_pkt(const std::string &instr,
 		if (rx_exact) {
 			len = recvall(_sock, rx, rx_size, 0);
 		} else {
-			len = recv(_sock, reinterpret_cast<char *>(rx), rx_size, 0);
+			len = 0;
+			while (len < rx_size) {
+				const auto count = recv(_sock, reinterpret_cast<char *>(rx + len), rx_size - len, 0);
+				if (count <= 0)
+					return -1;
+				len += count;
+				if (std::memchr(rx, '\n', len))
+					break;
+			}
+			if (!std::memchr(rx, '\n', len))
+				return -1;
 		}
 		if (len < 0) {
 			printError("Receive error");
@@ -366,7 +381,6 @@ xvc_ssize_t XVC_client::xfer_pkt(const std::string &instr,
 		} else if (len == 0) {
 			fprintf(stderr, "Client orderly shut down the connection.\n");
 		}
-		rx[len] = '\0';
 		if (_verbose) {
 			printInfo("received " + std::to_string(len) + " Bytes (" +
 					std::to_string(len * 8) + ")");
@@ -394,10 +408,10 @@ bool XVC_client::ll_write(uint8_t *tdo)
 	memcpy(_xfer_buf + 4, _tms, numbytes);
 	memcpy(_xfer_buf + 4 + numbytes, _tditdo, numbytes);
 
+	_num_bits = 0;
 	if ((ret = xfer_pkt("shift:\0", _xfer_buf, (2 * numbytes) + 4,
-					_tditdo, numbytes, true)) < 0)
+					_tditdo, numbytes, true)) != static_cast<int>(numbytes))
 		return false;
-	_num_bits = 0;  // clear counter
 
 	if (tdo)
 		memcpy(tdo, _tditdo, numbytes);
