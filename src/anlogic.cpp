@@ -89,9 +89,12 @@ void Anlogic::program(unsigned int offset, bool unprotect_flash)
 
 	if (_mode == Device::SPI_MODE) {
 		const bool eg4s20 = device_id == 0x0a014c35;
-		if (eg4s20 && (bit.getHeaderVal("Architecture") != "eagle_s20" ||
-				bit.getHeaderVal("Package") != "BG256"))
-			throw std::runtime_error("Anlogic EG4S20 requires an EG4S20BG256 TD bitstream");
+		const bool eg4d20 = device_id == 0x04014c35;
+		const bool eg4 = eg4s20 || eg4d20;
+		if (eg4 && (bit.getHeaderVal("Architecture") != "eagle_s20" ||
+				bit.getHeaderVal("Package") != (eg4s20 ? "BG256" : "EQFP176")))
+			throw std::runtime_error(eg4s20 ? "Anlogic EG4S20 requires an EG4S20BG256 TD bitstream" :
+							"Anlogic EG4D20 requires an EG4D20EG176 TD bitstream");
 
 		std::vector<uint8_t> boot_image;
 		if (ef2m45) {
@@ -116,7 +119,7 @@ void Anlogic::program(unsigned int offset, bool unprotect_flash)
 			len = boot_image.size();
 		}
 		constexpr uint32_t ef2m45_flash_capacity = 512U << 10;
-		if (!FlashInterface::write(offset, data, len, unprotect_flash, ef2m45 || eg4s20,
+		if (!FlashInterface::write(offset, data, len, unprotect_flash, ef2m45 || eg4,
 				ef2m45 ? ef2m45_flash_capacity : 0))
 			throw std::runtime_error("Anlogic SPI Flash programming or verification failed");
 		return;
