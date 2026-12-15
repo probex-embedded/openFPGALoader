@@ -743,10 +743,16 @@ void Xilinx::program(unsigned int offset, bool unprotect_flash)
 			if (_flash_chips & PRIMARY_FLASH) {
 				select_flash_chip(PRIMARY_FLASH);
 				program_spi(bit, _file_extension, offset, unprotect_flash);
+				if (_spif_verify && _flash_chips == (PRIMARY_FLASH | SECONDARY_FLASH))
+					printSuccess("Primary NOR readback matched");
+				if (_skip_reset && (_flash_chips & SECONDARY_FLASH))
+					_skip_load_bridge = true;
 			}
 			if (_flash_chips & SECONDARY_FLASH) {
 				select_flash_chip(SECONDARY_FLASH);
 				program_spi(secondary_bit, _secondary_file_extension, offset, unprotect_flash);
+				if (_spif_verify && _flash_chips == (PRIMARY_FLASH | SECONDARY_FLASH))
+					printSuccess("Secondary NOR readback matched");
 			}
 		}
 	} else {

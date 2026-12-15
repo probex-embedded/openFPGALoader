@@ -188,6 +188,33 @@ bool FlashInterface::bulk_erase_flash()
 	return post_flash_access() && ret;
 }
 
+namespace {
+
+uint32_t required_nor_value(const char *name, int base, uint32_t maximum)
+{
+	const char *value = std::getenv(name);
+	if (!value)
+		return 0;
+	char *end = nullptr;
+	const auto parsed = std::strtoull(value, &end, base);
+	if (end == value || *end != '\0' || parsed == 0 || parsed > maximum)
+		throw std::runtime_error(std::string("Invalid board NOR value: ") + name);
+	return static_cast<uint32_t>(parsed);
+}
+
+void check_board_nor(SPIFlash &flash, uint32_t capacity)
+{
+	const auto required_capacity = required_nor_value("OPENFPGALOADER_REQUIRED_NOR_BYTES", 10, UINT32_MAX);
+	const auto required_jedec = required_nor_value("OPENFPGALOADER_REQUIRED_NOR_JEDEC", 16, 0xffffff);
+	if (required_jedec && flash.jedec_id() != required_jedec)
+		throw std::runtime_error("Detected NOR JEDEC ID does not match the board profile");
+	if ((capacity && flash.capacity_bytes() != capacity) ||
+			(required_capacity && flash.capacity_bytes() != required_capacity))
+		throw std::runtime_error("Detected Flash capacity does not match the image");
+}
+
+} // namespace
+
 bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 		bool unprotect_flash, bool full_erase, bool preserve_neighbors)
 {
@@ -199,6 +226,7 @@ bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 	try {
 		SPIFlash flash(this, unprotect_flash, _spif_verbose);
 		flash.read_status_reg();
+		check_board_nor(flash, 0);
 		if (preserve_neighbors) {
 			restore_flash_access_frequency();
 			const uint32_t capacity = flash.capacity_bytes();
@@ -235,26 +263,6 @@ bool FlashInterface::write(const std::vector<FlashDataSection>&sections,
 bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
 		bool unprotect_flash, bool preserve_neighbors, uint32_t required_capacity)
 {
-	if (const char *capacity = std::getenv("OPENFPGALOADER_REQUIRED_NOR_BYTES")) {
-		char *end = nullptr;
-		const auto parsed = std::strtoull(capacity, &end, 10);
-		if (end == capacity || *end != '\0' || parsed == 0 || parsed > UINT32_MAX ||
-				(required_capacity && required_capacity != parsed)) {
-			printError("Invalid board NOR capacity");
-			return false;
-		}
-		required_capacity = static_cast<uint32_t>(parsed);
-	}
-	uint32_t required_jedec = 0;
-	if (const char *jedec = std::getenv("OPENFPGALOADER_REQUIRED_NOR_JEDEC")) {
-		char *end = nullptr;
-		const auto parsed = std::strtoul(jedec, &end, 16);
-		if (end == jedec || *end != '\0' || parsed == 0 || parsed > 0xffffff) {
-			printError("Invalid board NOR JEDEC ID");
-			return false;
-		}
-		required_jedec = static_cast<uint32_t>(parsed);
-	}
 	bool ret = true;
 	if (!prepare_flash_access())
 		return false;
@@ -264,13 +272,8 @@ bool FlashInterface::write(uint32_t offset, const uint8_t *data, uint32_t len,
 		SPIFlash flash(this, unprotect_flash, _spif_verbose);
 		restore_flash_access_frequency();
 		flash.read_status_reg();
-		if (required_jedec && flash.jedec_id() != required_jedec) {
-			printError("Detected NOR JEDEC ID does not match the board profile");
-			ret = false;
-		} else if (required_capacity && flash.capacity_bytes() != required_capacity) {
-			printError("Detected Flash capacity does not match the image");
-			ret = false;
-		} else if (preserve_neighbors) {
+		check_board_nor(flash, required_capacity);
+		if (preserve_neighbors) {
 			ret = flash.program_range(offset, data, len, _spif_verify, _spif_rd_burst);
 		} else {
 			ret = flash.erase_and_prog(offset, data, len) == 0;
