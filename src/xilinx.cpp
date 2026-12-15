@@ -1593,8 +1593,10 @@ bool Xilinx::xc3s_flow_program(ConfigBitstreamParser *bit)
 	do {
 		if (_jtag->shiftIR(&tx_buf, &rx_buf, _irlen) < 0)
 			return false;
-		if ((rx_buf & 0x23) == 0x21)
+		if ((rx_buf & 0x23) == 0x21) {
+			printSuccess("Spartan-3 SRAM status verified");
 			return true;
+		}
 		usleep(1000);
 	} while (std::chrono::steady_clock::now() < done_deadline);
 	printError("Spartan-3 configuration DONE is low");
