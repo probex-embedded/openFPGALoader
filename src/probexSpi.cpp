@@ -231,6 +231,54 @@ void ProbeXSpi::configureEfinix(const uint8_t *data, uint32_t length)
 	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
 }
 
+void ProbeXSpi::configurePgl22g(const uint8_t *data, uint32_t length)
+{
+	using namespace std::chrono_literals;
+	const auto idle = [&] {
+		// UG020005 Figure 2-33 requires at least one clock with CS high.
+		command(spi, {shift_bytes, unselected, 0, 0, 0, 0xff}, 2);
+	};
+
+	// Strap MODE[2:0] to 101. The auxiliary input combines INIT_FLAG_N and CFG_DONE.
+	command(spi, {config_io, 0}, 3);
+	std::this_thread::sleep_for(1ms);
+	if (command(spi, {config_io}, 3)[2] != 0)
+		throw std::runtime_error("ProbeX: PGL22G configuration status stayed high in reset");
+	command(spi, {config_io, 1}, 3);
+	std::this_thread::sleep_for(100ms);
+
+	// RDID: 8 opcode clocks, 24 dummy clocks and 32 reply clocks.
+	const uint8_t rdid = 0xa1;
+	std::array<uint8_t, 7> response{};
+	transfer(&rdid, nullptr, response.data(), response.size());
+	uint32_t id = 0;
+	for (auto value = response.begin() + 3; value != response.end(); ++value)
+		id = (id << 8) | *value;
+	if ((id & 0x0fffffffU) != 0x00303899U)
+		throw std::runtime_error("ProbeX: PGL22G Slave SPI IDCODE mismatch");
+
+	idle();
+	const uint8_t wren = 0x51;
+	transfer(&wren, nullptr, nullptr, 0);
+	idle();
+
+	// PROGRAM: retain CS across the header and all pipelined DMA transfers.
+	const std::array<uint8_t, 4> program{0x50, 0xff, 0xff, 0xff};
+	command(spi, {shift_bytes, begin, 0, 0, 0}, 2);
+	transfer(nullptr, program.data(), nullptr, program.size(), true);
+	transfer(nullptr, data, nullptr, length, true);
+	command(spi, {shift_bytes, end, 0, 0, 0}, 2);
+	idle();
+
+	const auto deadline = std::chrono::steady_clock::now() + 500ms;
+	do {
+		if (command(spi, {config_io}, 3)[2] == 1)
+			return;
+		std::this_thread::sleep_for(1ms);
+	} while (std::chrono::steady_clock::now() < deadline);
+	throw std::runtime_error("ProbeX: PGL22G INIT/DONE did not report success");
+}
+
 void ProbeXSpi::configureSlg47910(const uint8_t *data, uint32_t length)
 {
 	using namespace std::chrono_literals;

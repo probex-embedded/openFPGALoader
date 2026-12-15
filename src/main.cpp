@@ -939,6 +939,56 @@ int spi_comm(struct arguments args, const cable_t &cable,
 				return EXIT_FAILURE;
 			}
 		}
+		if (args.board == "pgl22g_mbg324_sspi") {
+			try {
+				if (args.prg_type != Device::WR_SRAM || extension != "sbit" ||
+				    args.detect || args.detect_flash || args.pin_config || args.offset ||
+				    args.enable_quad || args.disable_quad || args.unprotect_flash ||
+				    args.protect_flash || args.bulk_erase_flash || args.freq > 1000000U)
+					throw std::runtime_error("ProbeX: PGL22G Slave SPI requires .sbit SRAM configuration at up to 1 MHz");
+
+				RawParser bit(args.bit_file, false);
+				constexpr unsigned payload_start = 0x664;
+				if (bit.parse() != EXIT_SUCCESS || bit.getLength() / 8 < payload_start + 1024)
+					throw std::runtime_error("ProbeX: invalid or truncated PGL22G .sbit");
+				const uint8_t *data = bit.getData();
+				const auto word = [](const uint8_t *p) {
+					return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+						(uint32_t(p[2]) << 8) | p[3];
+				};
+				const unsigned length = bit.getLength() / 8 - payload_start;
+				const std::string header(reinterpret_cast<const char *>(data), 256);
+				if (word(data + payload_start - 4) != length || length % 4 ||
+				    header.find("Logos-PGL22G-") == std::string::npos ||
+				    header.find(std::string("-MBG324\0", 8)) == std::string::npos ||
+				    word(data + payload_start) != 0xffffffffU)
+					throw std::runtime_error("ProbeX: expected a PGL22G-MBG324 PDS .sbit");
+				data += payload_start;
+				bool have_sync = false, have_id = false, have_control = false;
+				for (unsigned i = 0; i < 1020 && !have_control; i += 4) {
+					const uint32_t packet = word(data + i);
+					if (packet == 0x01332d94U)
+						have_sync = true;
+					if (have_sync && packet == 0xa8400001U) {
+						have_id = (word(data + i + 4) & 0x0fffffffU) == 0x00303899U;
+						i += 4;
+					} else if (have_id && packet == 0xa8c00001U) {
+						if (word(data + i + 4) & 0x10U)
+							throw std::runtime_error("ProbeX: export .sbit without Persist Slave SPI Pin");
+						have_control = true;
+					}
+				}
+				if (!have_control)
+					throw std::runtime_error("ProbeX: missing PGL22G sync, IDR, or CTRL0R");
+				ProbeXSpi spi(args.freq, args.verbose, cable, args.usb_serial_num, ProbeXSpi::Use::Pgl22g);
+				spi.configurePgl22g(data, length);
+				printSuccess("PGL22G Slave SPI configuration complete (INIT and DONE high)");
+				return EXIT_SUCCESS;
+			} catch (const std::exception &error) {
+				printError(error.what());
+				return EXIT_FAILURE;
+			}
+		}
 		if (args.board == "slg47910") {
 			try {
 				const auto type = args.file_type.empty() ?

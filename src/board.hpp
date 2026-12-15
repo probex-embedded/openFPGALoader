@@ -253,6 +253,8 @@ static std::map <std::string, target_board_t> board_list = {
 	JTAG_BOARD("spartanEdgeAccelBoard", "",               "",             SPI_FLASH, 0, 0, CABLE_DEFAULT),
 	JTAG_BOARD("spec45",          "xc6slx45tfgg484",      "",             SPI_FLASH, 0, 0, CABLE_DEFAULT),
 	JTAG_BOARD("spec150",         "xc6slx150tfgg484",     "",             SPI_FLASH, 0, 0, CABLE_DEFAULT),
+	SPI_BOARD("pgl22g_mbg324_sspi", "pango", "pgl22g", "probex",
+			0, 0, 0, 0, 0, 0, 0, 0, 0, CABLE_MHZ(1)),
 	SPI_BOARD("slg47910", "renesas", "slg47910", "probex",
 			0, 0, 0, 0, 0, 0, 0, 0, 0, CABLE_MHZ(1)),
 	JTAG_BOARD("sp701",           "xc7s100fgga676",       "digilent_ft4232", SPI_FLASH, 0, 0, CABLE_DEFAULT),
