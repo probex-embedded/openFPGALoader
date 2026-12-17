@@ -311,12 +311,12 @@ int main(int argc, char **argv)
 			args.freq > 20000000 || args.unprotect_flash || args.protect_flash ||
 			args.bulk_erase_flash || args.enable_quad || args.disable_quad ||
 			args.prg_type == Device::WR_SRAM)) {
-		printError("--epcs64 requires -c probex --spi, at most 20 MHz and a Flash operation");
+		printError("--epcs64 requires -c probex-probe --spi, at most 20 MHz and a Flash operation");
 		return EXIT_FAILURE;
 	}
 	if (args.epcql1024 && (!args.spi || cable.type != MODE_PROBEX || board ||
 			args.freq > 50000000 || args.unprotect_flash || args.protect_flash || args.bulk_erase_flash)) {
-		printError("--epcql1024 requires -c probex --spi, at most 50 MHz and no protection or bulk-erase options");
+		printError("--epcql1024 requires -c probex-probe --spi, at most 50 MHz and no protection or bulk-erase options");
 		return EXIT_FAILURE;
 	}
 
@@ -1383,7 +1383,7 @@ int parse_opt(int argc, char **argv, struct arguments *args,
 			("busdev-num",
 				"select a probe by it bus and device number (bus_num:device_addr)",
 				cxxopts::value<std::vector<std::string>>(bus_dev_num))
-			("usb-serial-num", "USB iSerial (FTDI chip or DirtyJTAG serial number, or ESP32 iSerialNumber substring)",
+			("usb-serial-num", "USB serial number (ProbeX, FTDI, DirtyJTAG) or ESP32 iSerialNumber substring",
 				cxxopts::value<std::string>(args->usb_serial_num))
 			("ftdi-serial", "FTDI chip serial number (Deprecated)",
 				cxxopts::value<std::string>(ftdi_serial))

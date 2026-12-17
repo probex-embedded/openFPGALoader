@@ -108,6 +108,7 @@ static std::map <std::string, cable_t> cable_list = {
 	{"digilent_hs2",       FTDI_SER(0x0403, 0x6014, FTDI_INTF_A, 0xe8, 0xeb, 0x00, 0x60)},
 	{"digilent_hs3",       FTDI_SER(0x0403, 0x6014, FTDI_INTF_A, 0x88, 0x8B, 0x20, 0x30)},
 	{"digilent_ad",        FTDI_SER(0x0403, 0x6014, FTDI_INTF_A, 0x08, 0x0B, 0x80, 0x80)},
+	{"probex-probe",       CABLE_DEF(MODE_PROBEX, 0x34b7, 0x8003                        )},
 	{"probex",             CABLE_DEF(MODE_PROBEX, 0x34b7, 0x8003                        )},
 	{"dirtyJtag",          CABLE_DEF(MODE_DIRTYJTAG, 0x1209, 0xC0CA                    )},
 	{"esp32s3",            CABLE_DEF(MODE_ESP, 0x303a, 0x1001                          )},

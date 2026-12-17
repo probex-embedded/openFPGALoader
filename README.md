@@ -1,3 +1,99 @@
+# ProbeX with openFPGALoader
+
+[简体中文](#probex-zh-cn)
+
+Use `-c probex-probe` with ProbeX USB V2 firmware. The older `-c probex` spelling still works. The build below enables ProbeX, SVF and the Xilinx Virtual Cable (XVC) server. It leaves other cable drivers disabled.
+
+## Build on Debian or Ubuntu
+
+```sh
+sudo apt install git build-essential cmake pkg-config libusb-1.0-0-dev libudev-dev zlib1g-dev
+git clone --branch probex-probe https://github.com/probex-embedded/openFPGALoader.git
+cd openFPGALoader
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_CABLE_ALL=OFF -DENABLE_PROBEX=ON -DENABLE_XILINX_VIRTUAL_CABLE_SERVER=ON -DENABLE_SVF_JTAG=ON
+cmake --build build --parallel 8
+./build/openFPGALoader --list-cables
+./build/openFPGALoader --list-boards
+```
+
+The cable list shows compiled drivers. Look for `probex-probe` and `0x34b7:8003`. For Linux USB permissions, see [the udev rules](99-openfpgaloader.rules). With multiple probes, add `--usb-serial-num SERIAL` or `--busdev-num BUS:DEVICE`.
+
+## Detect a JTAG chain and load SRAM
+
+Check the target I/O voltage and connect GND, TCK, TMS, TDI and TDO. Connect VTref if required by your probe. Start at 1 MHz. After confirming the FPGA ID, replace `design.bit` with a matching Xilinx bitstream. The second command replaces the running design in volatile SRAM.
+
+```sh
+./build/openFPGALoader -c probex-probe --freq 1000000 --detect
+./build/openFPGALoader -c probex-probe --freq 1000000 --write-sram design.bit
+```
+
+## Detect and program SPI NOR directly
+
+Use firmware with SPI tunnel `0x11`. Connect SCLK, MOSI, MISO, CS# and GND, and ensure no other device drives the bus. Check the flash ID and capacity first. **The second command erases and writes flash starting at offset zero.** Back up the existing image and use a raw binary prepared for this board.
+
+```sh
+./build/openFPGALoader -c probex-probe --spi --freq 1000000 --detect
+./build/openFPGALoader -c probex-probe --spi --freq 1000000 --write-flash --verify image.bin
+```
+
+## Share JTAG with Vivado over XVC
+
+The server listens on all IPv4 interfaces. Restrict access to trusted hosts. For Vivado on the same machine, connect to `localhost:2542` in Hardware Manager.
+
+```sh
+./build/openFPGALoader -c probex-probe --freq 1000000 --xvc --port 2542
+```
+
+<a id="probex-zh-cn"></a>
+
+# 使用 ProbeX 和 openFPGALoader 配置 FPGA
+
+[English](#probex-with-openfpgaloader)
+
+使用 ProbeX USB V2 固件时，用 `-c probex-probe` 选择探针。旧脚本中的 `-c probex` 仍可使用。以下构建启用 ProbeX、SVF 和 Xilinx Virtual Cable（XVC）服务端，关闭其他下载器驱动。
+
+## 在 Debian 或 Ubuntu 上编译
+
+```sh
+sudo apt install git build-essential cmake pkg-config libusb-1.0-0-dev libudev-dev zlib1g-dev
+git clone --branch probex-probe https://github.com/probex-embedded/openFPGALoader.git
+cd openFPGALoader
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_CABLE_ALL=OFF -DENABLE_PROBEX=ON -DENABLE_XILINX_VIRTUAL_CABLE_SERVER=ON -DENABLE_SVF_JTAG=ON
+cmake --build build --parallel 8
+./build/openFPGALoader --list-cables
+./build/openFPGALoader --list-boards
+```
+
+下载器列表显示编译进程序的驱动。请确认列表中有 `probex-probe` 和 `0x34b7:8003`。Linux USB 访问权限可参考 [udev 规则](99-openfpgaloader.rules)。连接多支探针时，可用 `--usb-serial-num SERIAL` 或 `--busdev-num BUS:DEVICE` 指定设备。
+
+## 检测 JTAG 链并加载到 SRAM
+
+先核对目标板的 I/O 电压，连接 GND、TCK、TMS、TDI、TDO，按探针要求连接 VTref。建议从 1 MHz 开始。确认 FPGA ID 后，将 `design.bit` 换成匹配的 Xilinx 位流文件。第二条命令会替换 SRAM 中正在运行的设计，掉电后失效。
+
+```sh
+./build/openFPGALoader -c probex-probe --freq 1000000 --detect
+./build/openFPGALoader -c probex-probe --freq 1000000 --write-sram design.bit
+```
+
+## 直接检测和烧写 SPI NOR
+
+固件需支持 SPI 隧道 `0x11`。连接 SCLK、MOSI、MISO、CS# 和 GND，确保其他器件不驱动总线。先确认 Flash ID 和容量。**第二条命令会从地址零开始擦写 Flash 并校验。** 请先备份原有内容，使用为该板卡准备的原始二进制镜像。
+
+```sh
+./build/openFPGALoader -c probex-probe --spi --freq 1000000 --detect
+./build/openFPGALoader -c probex-probe --spi --freq 1000000 --write-flash --verify image.bin
+```
+
+## 通过 XVC 连接 Vivado
+
+服务端监听所有 IPv4 网络接口，请仅允许可信主机访问。在同一台电脑上使用 Vivado 时，在 Hardware Manager 中连接 `localhost:2542`。
+
+```sh
+./build/openFPGALoader -c probex-probe --freq 1000000 --xvc --port 2542
+```
+
+---
+
 # openFPGALoader
 
 <p align="right">
